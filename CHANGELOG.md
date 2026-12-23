@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Dependencies updated to releases that fix RustSec advisories: `url` 2.5.9 (RUSTSEC-2026-0592), `cookie`
+  0.18.4 (RUSTSEC-2026-0594) and `curve25519-dalek` 5.1.0 (RUSTSEC-2026-0620). None of them affected how
+  OTPKeep runs: the app does not fork, does not take the origin of untrusted URLs, and is built on stable
+  Rust without the AVX-512 backend.
+
 ## [0.2.1] - 2026-10-28
 
 The changes below were first tagged as 0.2.0, which was never published: its release checks found building
