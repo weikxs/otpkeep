@@ -18,6 +18,8 @@ mod hotkeys;
 mod icon;
 #[cfg(desktop)]
 mod import_commands;
+#[cfg(all(desktop, any(windows, test)))]
+mod instance;
 #[cfg(desktop)]
 mod key_commands;
 #[cfg(target_os = "macos")]
@@ -67,9 +69,37 @@ mod unlock;
 ///
 /// Returns the [`tauri::Error`] reported when the app cannot start.
 pub fn try_run() -> Result<(), tauri::Error> {
+    // Windows: when OTPKeep already runs on this data folder, it was asked to show its main window instead.
+    #[cfg(windows)]
+    let instance = match keep_platform::data_dir().map(|dir| instance::claim(&dir)) {
+        Some(Ok(instance::Claim::Running)) => return Ok(()),
+        Some(Ok(instance::Claim::First(instance))) => Some(instance),
+        Some(Err(_)) | None => None,
+    };
     let app = builder().build(tauri::generate_context!())?;
+    #[cfg(windows)]
+    show_when_started_again(app.handle(), instance);
     app.run(on_event);
     Ok(())
+}
+
+/// Windows: the main window comes up each time OTPKeep is started again while it runs.
+#[cfg(windows)]
+fn show_when_started_again(app: &tauri::AppHandle, instance: Option<instance::Instance>) {
+    let Some(instance) = instance else {
+        tracing::warn!("OTPKeep started without checking for one already running");
+        return;
+    };
+    let app = app.clone();
+    instance.on_show(move || {
+        let handle = app.clone();
+        if app
+            .run_on_main_thread(move || desktop::show_main(&handle, None))
+            .is_err()
+        {
+            tracing::warn!("the main window could not be shown");
+        }
+    });
 }
 
 /// The app lives in the menu bar: closing its last window (windows are closed when unused) does not end it;
@@ -235,6 +265,9 @@ fn start_desktop(
     #[cfg(not(unix))]
     let _ = data_dir;
     hotkeys::register_all(app);
+    // Windows often hides a new notification-area icon, so an app started from the Start menu shows its window.
+    #[cfg(windows)]
+    desktop::show_main(app, None);
     Ok(())
 }
 
