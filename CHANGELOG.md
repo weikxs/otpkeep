@@ -14,6 +14,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again while it runs brings that window back instead of starting a second app. The notification-area icon is
   the coloured app icon, readable on dark and light taskbars. Pull requests now build and test it on Windows.
 
+### Changed
+
+- Each release has exactly five packages, plus `checksums.txt`: `otpkeep_<version>_darwin_arm64.dmg` (Apple
+  silicon only; Intel Macs are no longer supported), `otpkeep_<version>_windows_amd64-setup.exe` (per-user
+  install, not signed), and for Linux x86_64 the `.deb`, the `.rpm` and a new Arch Linux `.pkg.tar.zst` built
+  from `packaging/arch/PKGBUILD`. The AppImage and the Linux arm64 packages are no longer built; `install.sh`
+  installs the Arch package with `pacman` and no longer offers `--format appimage` or `--no-modify-path`. The
+  Homebrew cask is for Apple silicon only.
+- Every package is installed and started before a release is published (the `.rpm` on Fedora, the Arch package
+  on Arch Linux, the Windows installer silently, then uninstalled), and the release workflow can be run by hand
+  as a dry run that publishes nothing.
+
 ### Security
 
 - Dependencies updated to releases that fix RustSec advisories: `url` 2.5.9 (RUSTSEC-2026-0592), `cookie`

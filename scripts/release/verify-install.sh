@@ -1,9 +1,10 @@
 #!/bin/sh
 # Installs freshly built packages with the real install.sh, from a local stand-in for the GitHub release,
 # then starts the installed app and checks it keeps running. Used by the release workflow on each build
-# machine before anything is published. The app runs on a throwaway data folder with an in-memory keystore.
+# machine or container before anything is published. The app runs on a throwaway data folder with an
+# in-memory keystore. The Windows installer is checked by verify-install-windows.ps1.
 #
-# usage: scripts/release/verify-install.sh <tag> <folder with the release files> macos|deb|appimage
+# usage: scripts/release/verify-install.sh <tag> <folder with the release files> macos|deb|rpm|arch
 set -eu
 
 tag=${1:?usage: verify-install.sh <tag> <dist> <mode>}
@@ -54,40 +55,43 @@ runs() {
 	fi
 }
 
+# linux_app checks the installed program finds every library it links, then runs it on a virtual display.
+linux_app() {
+	program=$(command -v otpkeep-app) || fail "otpkeep-app is not on PATH"
+	missing=$(ldd "$program" | grep "not found" || true)
+	[ -z "$missing" ] || fail "missing libraries: $missing"
+	grep -qs "^Exec=otpkeep-app" /usr/share/applications/*.desktop || fail "the menu entry was not installed"
+	runs dbus-run-session -- xvfb-run -a "$program"
+}
+
 case "$mode" in
 macos)
 	apps="$work/Applications"
 	sh ./install.sh --version "$tag" --dir "$apps"
 	app="$apps/OTPKeep.app"
 	archs=$(lipo -archs "$app/Contents/MacOS/otpkeep-app")
-	for want in x86_64 arm64; do
-		case " $archs " in *" $want "*) ;; *) fail "not universal: $archs (no $want)" ;; esac
-	done
+	[ "$archs" = arm64 ] || fail "expected an Apple silicon (arm64) app, found: $archs"
 	minos=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$app/Contents/Info.plist")
 	[ "$minos" = 11.0 ] || fail "LSMinimumSystemVersion is $minos, expected 11.0"
 	[ -z "$(xattr -p com.apple.quarantine "$app" 2>/dev/null || true)" ] || fail "the quarantine flag is still set"
-	say "OTPKeep.app is universal ($archs), needs macOS $minos, no quarantine flag"
+	say "OTPKeep.app is for Apple silicon ($archs), needs macOS $minos, no quarantine flag"
 	runs "$app/Contents/MacOS/otpkeep-app"
 	;;
 deb)
 	sh ./install.sh --version "$tag" --format deb
 	dpkg -s otp-keep | grep -q "^Version: ${version%%-*}" || fail "dpkg does not list otp-keep ${version%%-*}"
-	missing=$(ldd "$(command -v otpkeep-app)" | grep "not found" || true)
-	[ -z "$missing" ] || fail "missing libraries: $missing"
-	runs dbus-run-session -- xvfb-run -a otpkeep-app
+	linux_app
 	;;
-appimage)
-	sh ./install.sh --version "$tag" --format appimage --no-modify-path
-	# Where install.sh puts it: for root /usr/local, otherwise the user's own folders.
-	if [ "$(id -u)" = 0 ]; then
-		bin=/usr/local/bin/otpkeep-app share=/usr/local/share
-	else
-		bin="$HOME/.local/bin/otpkeep-app" share="${XDG_DATA_HOME:-$HOME/.local/share}"
-	fi
-	[ -x "$bin" ] || fail "$bin was not installed"
-	grep -q "^Icon=otpkeep$" "$share/applications/otpkeep.desktop" || fail "the menu entry has no icon"
-	runs dbus-run-session -- xvfb-run -a "$bin" --appimage-extract-and-run
+rpm)
+	sh ./install.sh --version "$tag" --format rpm
+	rpm -q otp-keep | grep -q "^otp-keep-${version%%-*}" || fail "rpm does not list otp-keep ${version%%-*}"
+	linux_app
 	;;
-*) fail "unknown mode $mode (macos, deb or appimage)" ;;
+arch)
+	sh ./install.sh --version "$tag" --format arch
+	pacman -Q otpkeep | grep -q "^otpkeep ${version%%-*}" || fail "pacman does not list otpkeep ${version%%-*}"
+	linux_app
+	;;
+*) fail "unknown mode $mode (macos, deb, rpm or arch)" ;;
 esac
 say "$mode OK for $tag"
