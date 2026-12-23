@@ -120,7 +120,7 @@ jobs:
         if: steps.targets.outputs.list != ''
         run: |
           for target in ${{ steps.targets.outputs.list }}; do
-            cargo +nightly fuzz run "$target" -- -max_total_time=600
+            cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=600
           done
       - name: No targets yet
         if: steps.targets.outputs.list == ''
