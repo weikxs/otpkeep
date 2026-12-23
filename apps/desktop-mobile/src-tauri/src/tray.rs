@@ -66,12 +66,11 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         timer: None,
     };
     TrayIconBuilder::with_id(TRAY)
-        .icon(Image::new_owned(
+        .icon_templated(Image::new_owned(
             icon::tray_pixels(),
             icon::SIZE,
             icon::SIZE,
         ))
-        .icon_as_template(true)
         .tooltip("OTPKeep")
         .menu(&menu)
         .show_menu_on_left_click(true)

@@ -52,7 +52,7 @@ deny:
 	cargo deny check
 
 audit:
-	cargo audit --ignore RUSTSEC-2024-0370
+	cargo audit --ignore RUSTSEC-2026-0620
 
 privacy:
 	scripts/check-privacy.sh

@@ -6,8 +6,8 @@ all-features = true
 version = 2
 yanked = "deny"
 ignore = [
-  # Unmaintained (not a vulnerability), pulled in by Tauri's Linux GTK stack. Tracked as DEBT-001.
-  { id = "RUSTSEC-2024-0370", reason = "transitive via tauri -> gtk 0.18; no alternative until Tauri moves to gtk4" },
+  # Only the AVX-512 backend is affected, and 4.x has no fixed release.
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 via spake2 0.4.0 (no fixed 4.x release); affects only the AVX-512 backend, which 4.x enables only with --cfg curve25519_dalek_backend=\"unstable_avx512\" on nightly; we build on stable without it. Remove once spake2 has a stable release on curve25519-dalek 5" },
 ]
 
 [licenses]

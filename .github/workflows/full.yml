@@ -101,7 +101,7 @@ jobs:
   fuzz:
     name: fuzz (10 minutes per target)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v7
       - name: Find fuzz targets
@@ -110,6 +110,9 @@ jobs:
           if [ -d fuzz ]; then
             echo "list=$(find fuzz/fuzz_targets -name '*.rs' -exec basename {} .rs \; | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
           fi
+      - name: System libraries the fuzzed crates link
+        if: steps.targets.outputs.list != ''
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
       - uses: dtolnay/rust-toolchain@nightly
         if: steps.targets.outputs.list != ''
       - uses: taiki-e/install-action@v2
@@ -120,7 +123,7 @@ jobs:
         if: steps.targets.outputs.list != ''
         run: |
           for target in ${{ steps.targets.outputs.list }}; do
-            cargo +nightly fuzz run "$target" -- -max_total_time=600
+            cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=600
           done
       - name: No targets yet
         if: steps.targets.outputs.list == ''
