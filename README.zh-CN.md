@@ -90,9 +90,9 @@
 
 | 平台 | 状态 |
 |---|---|
-| macOS 11+ | 已发布：同一个 App 同时支持 Apple 芯片和 Intel——菜单栏菜单、主窗口、搜索面板、自动输入、浏览器管理页、导入导出、局域网同步 |
-| Linux（x86_64、arm64） | 已发布：`.deb`、`.rpm` 和 AppImage；自动输入支持 X11，不支持 Wayland |
-| Windows | 后续支持 |
+| macOS 11+（Apple 芯片） | 已发布——菜单栏菜单、主窗口、搜索面板、自动输入、浏览器管理页、导入导出、局域网同步。不支持 Intel 芯片的 Mac |
+| Linux（x86_64） | 已发布：`.deb`、`.rpm` 和 Arch Linux 安装包；自动输入支持 X11，不支持 Wayland |
+| Windows 10、11（x86_64） | 已发布：为当前用户安装的安装程序（不需要管理员权限）；没有签名，首次运行时 SmartScreen 会提示 |
 | Android（APK） | 后续支持 |
 | iOS | 后续支持 |
 | 命令行（`otpkeep`） | 三个桌面系统均可用 |
@@ -101,7 +101,7 @@
 
 | | 桌面 App | 菜单栏 / 托盘 | 无需账号或云的同步 | 云同步 | 加密备份导出 | 导入 Google 转移码 | 源代码 | 价格 |
 |---|---|---|---|---|---|---|---|---|
-| **OTPKeep** | macOS、Linux（Windows 计划中） | 有 | 有（局域网、蓝牙） | 无 | 有 | 有 | 公开；许可证待定 | 免费 |
+| **OTPKeep** | macOS、Windows、Linux | 有 | 有（局域网、蓝牙） | 无 | 有 | 有 | 公开；许可证待定 | 免费 |
 | GoldenPassport | macOS | 有 | — | — | — | — | — | — |
 | Google Authenticator | 无（手机） | 无 | 无 | 有（Google 账号） | 无 | 有 | 闭源 | 免费 |
 | Microsoft Authenticator | 无（手机） | 无 | 无 | 有（微软账号） | 无 | — | 闭源 | 免费 |
@@ -167,14 +167,14 @@ e3cc9a4），8 个演示账户并设置主密码；GoldenPassport 0.1.7 为使�
 curl -fsSL https://raw.githubusercontent.com/weikxs/otpkeep/main/install.sh | sh
 ```
 
-脚本会按你的系统和芯片选对安装包，先用发布页的 `checksums.txt` 核对，再安装，不改动其他任何东西：
+脚本会按你的系统选对安装包，先用发布页的 `checksums.txt` 核对，再安装，不改动其他任何东西：
 
 | 系统 | 安装什么 |
 |---|---|
-| macOS | 把 `OTPKeep.app` 放进 `/Applications`（没有权限时放进 `~/Applications`），打开时不会再弹"来自互联网"的拦截 |
-| Debian、Ubuntu、树莓派系统 | `.deb`，用 `apt` 安装（会要求 `sudo`） |
+| macOS 11+，Apple 芯片 | 把 `OTPKeep.app` 放进 `/Applications`（没有权限时放进 `~/Applications`），打开时不会再弹"来自互联网"的拦截 |
+| Debian、Ubuntu（x86_64） | `.deb`，用 `apt` 安装（会要求 `sudo`） |
 | Fedora、RHEL、openSUSE（x86_64） | `.rpm`，用 `dnf`、`zypper` 或 `yum` 安装（会要求 `sudo`） |
-| 其他 Linux | AppImage，装成 `~/.local/bin/otpkeep-app`，并加入应用菜单 |
+| Arch Linux 及其衍生版（x86_64） | `.pkg.tar.zst`，用 `pacman` 安装（会要求 `sudo`） |
 
 再运行一次就是升级。选项写在 `sh -s --` 后面，例如
 `curl -fsSL https://raw.githubusercontent.com/weikxs/otpkeep/main/install.sh | sh -s -- --version v0.1.0`：
@@ -182,9 +182,21 @@ curl -fsSL https://raw.githubusercontent.com/weikxs/otpkeep/main/install.sh | sh
 | 选项 | 作用 |
 |---|---|
 | `--version <标签>` | 安装指定版本，而不是最新版 |
-| `--format deb\|rpm\|appimage` | Linux：指定安装包格式 |
-| `--dir <目录>` | macOS：`OTPKeep.app` 放在哪里；AppImage：`otpkeep-app` 放在哪里 |
-| `--no-modify-path` | AppImage：不把目录加入 shell 的 `PATH` |
+| `--format deb\|rpm\|arch` | Linux：指定安装包格式 |
+| `--dir <目录>` | macOS：`OTPKeep.app` 放在哪里 |
+
+### Windows
+
+1. 从[最新发布页](https://github.com/weikxs/otpkeep/releases/latest)下载 `otpkeep_<版本>_windows_amd64-setup.exe` 和
+   `checksums.txt`，在 PowerShell 里核对：`(Get-FileHash .\otpkeep_<版本>_windows_amd64-setup.exe).Hash` 应与
+   `checksums.txt` 中对应的一行一致（比较时忽略大小写）。
+2. 运行它。它只为当前用户安装到 `%LOCALAPPDATA%\OTPKeep`，并在开始菜单里建快捷方式，不需要管理员权限。Windows 10 和 11
+   已自带 WebView2 运行时；如果缺少，安装程序会从微软下载。
+3. 安装程序没有签名，第一次运行时 Microsoft Defender SmartScreen 会提示"Windows 已保护你的电脑"：按上面的方法核对文件后，
+   点**更多信息 → 仍要运行**。
+
+OTPKeep 启动时会打开主窗口，之后常驻在通知区域（时钟旁边的 `^`，Windows 常把新图标收在那里）。在开始菜单里再次启动它，会把
+它的窗口调出来。需要无人值守安装时，用 `/S` 运行安装程序。
 
 ### Homebrew（macOS）
 
@@ -193,6 +205,8 @@ brew install --cask weikxs/tap/otpkeep
 brew upgrade --cask otpkeep          # 以后升级
 ```
 
+这个 cask 只适用于 Apple 芯片的 Mac。
+
 ### 安装包
 
 从[最新发布页](https://github.com/weikxs/otpkeep/releases/latest)下载，并用 `checksums.txt` 核对
@@ -200,14 +214,18 @@ brew upgrade --cask otpkeep          # 以后升级
 
 | 文件 | 平台 |
 |---|---|
-| `otpkeep_<版本>_darwin_universal.dmg` | macOS 11+，Apple 芯片和 Intel |
-| `otpkeep_<版本>_linux_amd64.deb` / `_arm64.deb` | Debian、Ubuntu、树莓派系统（x86_64 / arm64） |
+| `otpkeep_<版本>_darwin_arm64.dmg` | macOS 11+，Apple 芯片（M1 及更新）；不适用于 Intel 芯片的 Mac |
+| `otpkeep_<版本>_windows_amd64-setup.exe` | Windows 10 和 11（x86_64）；为当前用户安装 |
+| `otpkeep_<版本>_linux_amd64.deb` | Debian、Ubuntu（x86_64） |
 | `otpkeep_<版本>_linux_amd64.rpm` | Fedora、RHEL、openSUSE（x86_64） |
-| `otpkeep_<版本>_linux_amd64.AppImage` / `_arm64.AppImage` | 任何使用 glibc 的 Linux（x86_64 / arm64） |
+| `otpkeep_<版本>_linux_amd64.pkg.tar.zst` | Arch Linux（x86_64）：`sudo pacman -U otpkeep_<版本>_linux_amd64.pkg.tar.zst` |
+
+Arch 安装包由 [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD) 构建，你也可以自己用 `makepkg` 运行它。
 
 macOS 版没有 Apple 签名，也没有经过 Apple 公证，今后也不打算签名。安装脚本和 Homebrew 会替你处理；如果你自己从磁盘镜像安装，
 请先用 `checksums.txt` 核对，打开一次 OTPKeep，再到"系统设置 → 隐私与安全性"里点"仍要打开"，然后再打开一次——或者运行
-`xattr -dr com.apple.quarantine /Applications/OTPKeep.app`。详见 [SECURITY.md](SECURITY.md#release-packages-and-macos)。
+`xattr -dr com.apple.quarantine /Applications/OTPKeep.app`。Windows 安装程序同样没有签名（见上面的 [Windows](#windows)）。
+详见 [SECURITY.md](SECURITY.md#release-packages-and-macos)。
 
 ### 从源码构建
 
@@ -243,7 +261,8 @@ OTPKEEP_DATA_DIR=/tmp/otpkeep-demo OTPKEEP_KEYSTORE=memory pnpm tauri dev
 | Homebrew | `brew uninstall --cask otpkeep` |
 | `.deb` | `sudo apt remove otp-keep` |
 | `.rpm` | `sudo dnf remove otp-keep`（或 `sudo zypper remove otp-keep`） |
-| AppImage | `rm ~/.local/bin/otpkeep-app ~/.local/share/applications/otpkeep.desktop ~/.local/share/icons/hicolor/256x256/apps/otpkeep.png` |
+| Arch 安装包 | `sudo pacman -R otpkeep` |
+| Windows 安装程序 | 先退出 OTPKeep（通知区域图标 → 退出），再到"设置 → 应用 → 已安装的应用 → OTPKeep → 卸载"（或运行 `%LOCALAPPDATA%\OTPKeep\uninstall.exe`） |
 
 卸载不会碰你的账号：它们留在 OTPKeep 的[数据目录](#数据安全与隐私)里。如果也要删除，请先导出备份以防万一，再删除那个目录。
 

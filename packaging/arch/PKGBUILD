@@ -1,0 +1,65 @@
+# Builds the OTPKeep Arch Linux package from source with makepkg, as the release workflow does in an
+# archlinux container (as a user other than root):
+#
+#   makepkg --syncdeps
+#
+# The source is the release tag's archive on GitHub. The release workflow puts an archive of the tagged tree,
+# made with `git archive`, beside this file under the same name first, so makepkg uses that one, and sets
+# _version to the release's version.
+
+_version=0.2.1
+pkgname=otpkeep
+pkgver=${_version//-/}
+pkgrel=1
+pkgdesc="Private two-factor authenticator for the system tray"
+arch=('x86_64')
+url="https://github.com/weikxs/otpkeep"
+license=('LicenseRef-OTPKeep')
+depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'dbus' 'hicolor-icon-theme')
+makedepends=('rustup' 'nodejs' 'pnpm')
+# Cargo's own release profile already uses link-time optimisation; makepkg's would add it to C code as well.
+options=('!debug' '!lto')
+source=("$pkgname-$_version.tar.gz::$url/archive/v$_version.tar.gz")
+# The archive GitHub makes for a tag is not byte-for-byte stable, so it is not pinned here; the released
+# package itself is listed in the release's checksums.txt.
+sha256sums=('SKIP')
+
+prepare() {
+	cd "$pkgname-$_version"
+	# The Rust release named in rust-toolchain.toml.
+	rustup toolchain install
+	cd apps/desktop-mobile
+	pnpm install --frozen-lockfile
+}
+
+build() {
+	cd "$pkgname-$_version/apps/desktop-mobile"
+	# Builds the interface, then the app with it embedded; the packages are made below, not by Tauri.
+	pnpm tauri build --no-bundle --ci
+}
+
+check() {
+	cd "$pkgname-$_version"
+	test -x target/release/otpkeep-app
+}
+
+package() {
+	cd "$pkgname-$_version"
+	install -Dm755 target/release/otpkeep-app "$pkgdir/usr/bin/otpkeep-app"
+	local icons=apps/desktop-mobile/src-tauri/icons
+	install -Dm644 "$icons/32x32.png" "$pkgdir/usr/share/icons/hicolor/32x32/apps/otpkeep-app.png"
+	install -Dm644 "$icons/128x128.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/otpkeep-app.png"
+	install -Dm644 "$icons/128x128@2x.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/otpkeep-app.png"
+	# The same menu entry as the .deb and .rpm.
+	install -dm755 "$pkgdir/usr/share/applications"
+	cat >"$pkgdir/usr/share/applications/OTPKeep.desktop" <<'EOF'
+[Desktop Entry]
+Categories=Utility;Security;
+Comment=Private two-factor authenticator
+Exec=otpkeep-app
+Icon=otpkeep-app
+Name=OTPKeep
+Terminal=false
+Type=Application
+EOF
+}
