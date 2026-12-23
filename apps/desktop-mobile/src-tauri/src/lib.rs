@@ -108,7 +108,7 @@ const fn quits(code: Option<i32>) -> bool {
     clippy::needless_pass_by_value,
     reason = "the signature Tauri's run loop calls"
 )]
-const fn on_event(_app: &tauri::AppHandle, _event: tauri::RunEvent) {}
+fn on_event(_app: &tauri::AppHandle, _event: tauri::RunEvent) {}
 
 #[cfg(desktop)]
 fn builder() -> tauri::Builder<tauri::Wry> {
