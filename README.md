@@ -106,9 +106,9 @@ Codes at hand with one click or one shortcut. Your accounts stay on your devices
 
 | Platform | State |
 |---|---|
-| macOS 11+ | Released: one universal app for Apple silicon and Intel — menu bar menu, main window, search panel, typing codes, browser management page, import / export, local-network sync |
-| Linux (x86_64, arm64) | Released: `.deb`, `.rpm` and AppImage; typing codes works on X11, not on Wayland |
-| Windows | Planned |
+| macOS 11+ (Apple silicon) | Released — menu bar menu, main window, search panel, typing codes, browser management page, import / export, local-network sync. Intel Macs are not supported |
+| Linux (x86_64) | Released: `.deb`, `.rpm` and an Arch Linux package; typing codes works on X11, not on Wayland |
+| Windows 10, 11 (x86_64) | Released: an installer for the current user (no administrator rights); not signed, so SmartScreen warns the first time |
 | Android (APK) | Planned |
 | iOS | Planned |
 | Command line (`otpkeep`) | Working on all three desktop systems |
@@ -117,7 +117,7 @@ Codes at hand with one click or one shortcut. Your accounts stay on your devices
 
 | | Desktop app | Menu bar / tray | Sync without an account or cloud | Cloud sync | Encrypted backup export | Imports Google transfer codes | Source code | Price |
 |---|---|---|---|---|---|---|---|---|
-| **OTPKeep** | macOS, Linux (Windows planned) | Yes | Yes (local network, Bluetooth) | No | Yes | Yes | Public; license not chosen yet | Free |
+| **OTPKeep** | macOS, Windows, Linux | Yes | Yes (local network, Bluetooth) | No | Yes | Yes | Public; license not chosen yet | Free |
 | GoldenPassport | macOS | Yes | — | — | — | — | — | — |
 | Google Authenticator | No (mobile) | No | No | Yes (Google account) | No | Yes | Closed | Free |
 | Microsoft Authenticator | No (mobile) | No | No | Yes (Microsoft account) | No | — | Closed | Free |
@@ -188,15 +188,15 @@ with `README_SHOTS=../../docs/images pnpm e2e readme-shots`.
 curl -fsSL https://raw.githubusercontent.com/weikxs/otpkeep/main/install.sh | sh
 ```
 
-The script picks the package for your system and CPU, checks it against the release's `checksums.txt` and
-installs it — nothing else is changed:
+The script picks the package for your system, checks it against the release's `checksums.txt` and installs it —
+nothing else is changed:
 
 | System | What it installs |
 |---|---|
-| macOS | `OTPKeep.app` into `/Applications` (or `~/Applications`), without the "downloaded from the internet" prompt |
-| Debian, Ubuntu, Raspberry Pi OS | the `.deb`, with `apt` (asks for `sudo`) |
+| macOS 11+ on Apple silicon | `OTPKeep.app` into `/Applications` (or `~/Applications`), without the "downloaded from the internet" prompt |
+| Debian, Ubuntu (x86_64) | the `.deb`, with `apt` (asks for `sudo`) |
 | Fedora, RHEL, openSUSE (x86_64) | the `.rpm`, with `dnf`, `zypper` or `yum` (asks for `sudo`) |
-| Any other Linux | the AppImage, as `otpkeep-app` in `~/.local/bin`, with an applications-menu entry |
+| Arch Linux and its derivatives (x86_64) | the `.pkg.tar.zst`, with `pacman` (asks for `sudo`) |
 
 Run it again to upgrade. Options go after `sh -s --`, for example
 `curl -fsSL https://raw.githubusercontent.com/weikxs/otpkeep/main/install.sh | sh -s -- --version v0.1.0`:
@@ -204,9 +204,24 @@ Run it again to upgrade. Options go after `sh -s --`, for example
 | Option | Meaning |
 |---|---|
 | `--version <tag>` | install this release instead of the latest |
-| `--format deb\|rpm\|appimage` | Linux: choose the package format |
-| `--dir <folder>` | macOS: where `OTPKeep.app` goes; AppImage: where `otpkeep-app` goes |
-| `--no-modify-path` | AppImage: do not add the folder to your shell's `PATH` |
+| `--format deb\|rpm\|arch` | Linux: choose the package format |
+| `--dir <folder>` | macOS: where `OTPKeep.app` goes |
+
+### Windows
+
+1. Download `otpkeep_<version>_windows_amd64-setup.exe` and `checksums.txt` from the
+   [latest release](https://github.com/weikxs/otpkeep/releases/latest), and check the file in PowerShell:
+   `(Get-FileHash .\otpkeep_<version>_windows_amd64-setup.exe).Hash` must match its line in `checksums.txt`
+   (compare ignoring case).
+2. Run it. It installs OTPKeep for your user only, in `%LOCALAPPDATA%\OTPKeep`, with a Start-menu shortcut —
+   no administrator rights. Windows 10 and 11 already have the WebView2 runtime; if it is missing, the
+   installer downloads it from Microsoft.
+3. The installer is not signed, so Microsoft Defender SmartScreen says "Windows protected your PC" the first
+   time: choose **More info → Run anyway**, after checking the file as above.
+
+OTPKeep opens its main window when started and keeps running in the notification area (the `^` next to the
+clock, where Windows often hides new icons). Starting it again from the Start menu brings its window back. For
+an unattended install, run the installer with `/S`.
 
 ### Homebrew (macOS)
 
@@ -215,6 +230,8 @@ brew install --cask weikxs/tap/otpkeep
 brew upgrade --cask otpkeep          # later, to upgrade
 ```
 
+The cask is for Apple silicon Macs only.
+
 ### Packages
 
 Download from the [latest release](https://github.com/weikxs/otpkeep/releases/latest) and check the file against
@@ -222,15 +239,20 @@ Download from the [latest release](https://github.com/weikxs/otpkeep/releases/la
 
 | File | Platform |
 |---|---|
-| `otpkeep_<version>_darwin_universal.dmg` | macOS 11+, Apple silicon and Intel |
-| `otpkeep_<version>_linux_amd64.deb` / `_arm64.deb` | Debian, Ubuntu, Raspberry Pi OS (x86_64 / arm64) |
+| `otpkeep_<version>_darwin_arm64.dmg` | macOS 11+ on Apple silicon (M1 or later); not for Intel Macs |
+| `otpkeep_<version>_windows_amd64-setup.exe` | Windows 10 and 11 (x86_64); installs for the current user |
+| `otpkeep_<version>_linux_amd64.deb` | Debian, Ubuntu (x86_64) |
 | `otpkeep_<version>_linux_amd64.rpm` | Fedora, RHEL, openSUSE (x86_64) |
-| `otpkeep_<version>_linux_amd64.AppImage` / `_arm64.AppImage` | Any Linux with glibc (x86_64 / arm64) |
+| `otpkeep_<version>_linux_amd64.pkg.tar.zst` | Arch Linux (x86_64): `sudo pacman -U otpkeep_<version>_linux_amd64.pkg.tar.zst` |
+
+The Arch package is built with [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD), which you can also run
+yourself with `makepkg`.
 
 The macOS app is not signed or notarized by Apple, and we do not plan to sign it. The script and Homebrew handle
 that for you. If you install the disk image yourself, check it against `checksums.txt`, open OTPKeep once, then
 choose **Open Anyway** in System Settings → Privacy & Security and open it again — or run
-`xattr -dr com.apple.quarantine /Applications/OTPKeep.app`. Details in [SECURITY.md](SECURITY.md#release-packages-and-macos).
+`xattr -dr com.apple.quarantine /Applications/OTPKeep.app`. The Windows installer is not signed either (see
+[Windows](#windows) above). Details in [SECURITY.md](SECURITY.md#release-packages-and-macos).
 
 ### Building from source
 
@@ -267,7 +289,8 @@ OTPKEEP_DATA_DIR=/tmp/otpkeep-demo OTPKEEP_KEYSTORE=memory pnpm tauri dev
 | Homebrew | `brew uninstall --cask otpkeep` |
 | `.deb` | `sudo apt remove otp-keep` |
 | `.rpm` | `sudo dnf remove otp-keep` (or `sudo zypper remove otp-keep`) |
-| AppImage | `rm ~/.local/bin/otpkeep-app ~/.local/share/applications/otpkeep.desktop ~/.local/share/icons/hicolor/256x256/apps/otpkeep.png` |
+| Arch package | `sudo pacman -R otpkeep` |
+| Windows installer | Quit OTPKeep (notification-area icon → Quit), then Settings → Apps → Installed apps → OTPKeep → Uninstall (or run `%LOCALAPPDATA%\OTPKeep\uninstall.exe`) |
 
 Uninstalling never touches your accounts: they stay in OTPKeep's [data folder](#data-security-and-privacy). To
 remove them too, export a backup first if you may need them, then delete that folder.

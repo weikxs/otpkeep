@@ -1,8 +1,8 @@
 #!/bin/sh
 # Prints the Homebrew cask for a release from packaging/homebrew/otpkeep.rb.tmpl, with the
-# version and the SHA-256 of its universal disk image.
+# version and the SHA-256 of its Apple silicon disk image.
 #
-# usage: scripts/release/homebrew-cask.sh <version> <path to otpkeep_<version>_darwin_universal.dmg>
+# usage: scripts/release/homebrew-cask.sh <version> <path to otpkeep_<version>_darwin_arm64.dmg>
 set -eu
 
 version=${1:?usage: homebrew-cask.sh <version> <dmg>}
@@ -12,9 +12,9 @@ dmg=${2:?usage: homebrew-cask.sh <version> <dmg>}
 	exit 1
 }
 case "$(basename "$dmg")" in
-"otpkeep_${version}_darwin_universal.dmg") ;;
+"otpkeep_${version}_darwin_arm64.dmg") ;;
 *)
-	echo "homebrew-cask: $dmg is not otpkeep_${version}_darwin_universal.dmg" >&2
+	echo "homebrew-cask: $dmg is not otpkeep_${version}_darwin_arm64.dmg" >&2
 	exit 1
 	;;
 esac

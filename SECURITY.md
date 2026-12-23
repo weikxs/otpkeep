@@ -54,7 +54,7 @@ first time.
 
 If you install the disk image by hand:
 
-1. Check it: `shasum -a 256 otpkeep_<version>_darwin_universal.dmg` must match its line in `checksums.txt`.
+1. Check it: `shasum -a 256 otpkeep_<version>_darwin_arm64.dmg` must match its line in `checksums.txt`.
 2. Copy `OTPKeep.app` into Applications and open it. When macOS says it cannot verify the app, click **Done**.
 3. In System Settings → Privacy & Security, under Security, click **Open Anyway** next to "OTPKeep was blocked",
    then open OTPKeep again and choose **Open**. On macOS 14 and earlier, Control-click the app and choose **Open**
@@ -62,3 +62,13 @@ If you install the disk image by hand:
 
 Instead of steps 2–3 you can run `xattr -dr com.apple.quarantine /Applications/OTPKeep.app`. macOS remembers the
 choice until you replace the app by hand.
+
+The release has exactly five packages: the macOS disk image (Apple silicon only), the Windows installer, and the
+Linux `.deb`, `.rpm` and Arch Linux package (x86_64). Each is installed and started on a clean machine or container
+before the release is published.
+
+The Windows installer (`otpkeep_<version>_windows_amd64-setup.exe`) is not signed with a code-signing certificate
+either, so Microsoft Defender SmartScreen warns the first time it runs. Check it first in PowerShell:
+`(Get-FileHash .\otpkeep_<version>_windows_amd64-setup.exe).Hash` must match its line in `checksums.txt` (compare
+ignoring case); then choose **More info → Run anyway**. It installs for the current user only and never asks for
+administrator rights. On Windows the data key is kept in Windows Credential Manager, never in a plain file.

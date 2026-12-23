@@ -185,9 +185,10 @@ CI) and review.
   at 70% CPU or more.
 - **Browser tests** (`pnpm e2e`, Playwright) cover the main window, the search panel, the password window and the
   management page in both themes; they pass on macOS and Linux.
-- **Install script:** checked on Ubuntu, Debian, Fedora and Alpine containers (deb, rpm, AppImage, a tampered
-  package, musl) and, by the release workflow, on real macOS and Linux x86_64 and arm64 machines that install and
-  start every package before it is published.
+- **Install script:** checked on Ubuntu, Debian, Fedora and Alpine containers (deb, rpm, a tampered package, musl)
+  and, by the release workflow (`packages.yml`), on a real Apple silicon Mac, Ubuntu, and Fedora and Arch Linux
+  containers that install and start every package before it is published; the Windows installer is installed
+  silently, started, started again and uninstalled silently on Windows.
 - **Platforms:** every change passes `make check` and the browser tests; CI runs clippy, the tests and the
   performance gates on Linux for every pull request, and before each release on macOS, Linux and Windows, where it
   also builds Android and iOS.
@@ -221,10 +222,11 @@ CI) and review.
   `Cargo.toml`, `apps/desktop-mobile/package.json` and `tauri.conf.json`, write the release notes, merge to
   `main`, then tag `vX.Y.Z` on `main` and push the tag (`vX.Y.Z-rc.N` for a pre-release, with its own notes file).
   The release workflow stops when the versions differ or the notes are missing or still have TODOs; then it runs
-  every check, builds the universal macOS disk image and the Linux packages (`.deb`, `.rpm`, AppImage on x86_64;
-  `.deb`, AppImage on arm64), installs and starts each with `install.sh` on its own machine, publishes them with
-  `checksums.txt` and the notes, and updates the Homebrew cask (a pre-release only on the tap's `rc/otpkeep`
-  branch).
+  every check, builds exactly five packages (the Apple silicon macOS disk image, the Windows NSIS installer, and
+  the Linux x86_64 `.deb`, `.rpm` and Arch Linux package from `packaging/arch/PKGBUILD`), checks each is at most
+  20 MB, installs and starts each on its own machine or container, publishes them with `checksums.txt` and the
+  notes, and updates the Homebrew cask (a pre-release only on the tap's `rc/otpkeep` branch). Run by hand
+  (Actions > Release > Run workflow) it is a dry run that publishes nothing.
 - **After a release,** verify the release page, a download against `checksums.txt`, the install script and
   `brew install --cask weikxs/tap/otpkeep`.
 

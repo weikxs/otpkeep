@@ -1,0 +1,214 @@
+name: Packages
+
+# Builds the five release packages, checks that each is at most 20 MB, then installs and starts each one on a
+# clean machine or container (and uninstalls the Windows one). It publishes nothing: release.yml calls it
+# before publishing a tag, and full.yml calls it by hand before a release.
+#   Linux x86_64         .deb and .rpm (tauri build, Ubuntu 22.04)
+#   Arch Linux x86_64    .pkg.tar.zst (packaging/arch/PKGBUILD, makepkg in an archlinux container)
+#   macOS Apple silicon  .dmg (aarch64-apple-darwin)
+#   Windows x86_64       NSIS -setup.exe (per-user install)
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The version in the file names, such as 0.2.1 or 0.2.1-rc.1.
+        required: true
+        type: string
+      tag:
+        description: The release tag, such as v0.2.1; install.sh downloads from it on a local stand-in server.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  UI_DIR: apps/desktop-mobile
+  VERSION: ${{ inputs.version }}
+  TAG: ${{ inputs.tag }}
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    strategy:
+      # Every package reports, so one failure does not hide the others' results.
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64 .deb .rpm
+            runner: ubuntu-22.04
+            os: linux
+            arch: amd64
+            target: ""
+            bundles: deb,rpm
+            kinds: deb rpm
+          - name: macOS Apple silicon .dmg
+            runner: macos-latest
+            os: darwin
+            arch: arm64
+            target: aarch64-apple-darwin
+            bundles: dmg
+            kinds: dmg
+          - name: Windows x86_64 installer
+            runner: windows-latest
+            os: windows
+            arch: amd64
+            target: ""
+            bundles: nsis
+            kinds: nsis
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Rust target
+        if: matrix.target != ''
+        run: rustup target add "${{ matrix.target }}"
+      - name: Build the packages
+        working-directory: ${{ env.UI_DIR }}
+        run: |
+          if [ -n "${{ matrix.target }}" ]; then
+            pnpm tauri build --ci --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}"
+          else
+            pnpm tauri build --ci --bundles "${{ matrix.bundles }}"
+          fi
+      - name: Name them as released
+        run: scripts/release/rename-bundles.sh "$VERSION" "${{ matrix.os }}" "${{ matrix.arch }}" dist ${{ matrix.kinds }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  arch:
+    name: build (Arch Linux x86_64 .pkg.tar.zst)
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Build tools and the libraries the app links
+        run: |
+          pacman -Syu --noconfirm --needed git rustup nodejs pnpm \
+            webkit2gtk-4.1 gtk3 libayatana-appindicator dbus hicolor-icon-theme
+      - uses: actions/checkout@v7
+      - name: makepkg, as a user other than root
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          useradd --create-home builder
+          work="$(getent passwd builder | cut -d: -f6)/otpkeep"
+          mkdir -p "$work"
+          # The PKGBUILD for this version, with an archive of this tree under the name its source has, so
+          # makepkg uses it instead of downloading the tag's archive.
+          sed "s/^_version=.*/_version=$VERSION/" packaging/arch/PKGBUILD > "$work/PKGBUILD"
+          git archive --format=tar.gz --prefix="otpkeep-$VERSION/" -o "$work/otpkeep-$VERSION.tar.gz" HEAD
+          chown -R builder: "$work"
+          su builder -c "cd '$work' && makepkg --noconfirm"
+          mkdir -p target/release/bundle/arch
+          cp "$work"/otpkeep-*.pkg.tar.zst target/release/bundle/arch/
+      - name: Name it as released
+        run: scripts/release/rename-bundles.sh "$VERSION" linux amd64 dist arch
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-arch
+          path: dist/*
+          if-no-files-found: error
+
+  size:
+    name: installer size (at most 20 MB each)
+    needs: [build, arch]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+      - name: Check size
+        run: |
+          limit=$((20 * 1024 * 1024))
+          status=0
+          set -- dist/otpkeep_*
+          [ "$#" -eq 5 ] || { echo "::error::expected 5 packages, found $#: $*"; exit 1; }
+          echo "| Package | Size |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          for file in "$@"; do
+            size=$(stat -c %s "$file")
+            echo "$(basename "$file"): $size bytes"
+            echo "| $(basename "$file") | $((size / 1024)) KiB |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$size" -gt "$limit" ]; then
+              echo "::error::$file is larger than 20 MB"
+              status=1
+            fi
+          done
+          exit "$status"
+
+  verify:
+    name: install and start (${{ matrix.name }})
+    needs: [build, arch]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu .deb
+            runner: ubuntu-22.04
+            container: ""
+            artifact: packages-linux
+            mode: deb
+          - name: Fedora .rpm
+            runner: ubuntu-latest
+            container: fedora:latest
+            artifact: packages-linux
+            mode: rpm
+          - name: Arch Linux .pkg.tar.zst
+            runner: ubuntu-latest
+            container: archlinux:latest
+            artifact: packages-arch
+            mode: arch
+          - name: macOS .dmg
+            runner: macos-latest
+            container: ""
+            artifact: packages-darwin
+            mode: macos
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 30
+    steps:
+      - name: A display for the app (Ubuntu)
+        if: matrix.mode == 'deb'
+        run: sudo apt-get update && sudo apt-get install -y xvfb dbus-x11
+      - name: A display for the app (Fedora)
+        if: matrix.mode == 'rpm'
+        run: dnf install -y python3 curl findutils procps-ng xorg-x11-server-Xvfb xorg-x11-xauth dbus-daemon dbus-tools
+      - name: A display for the app (Arch Linux)
+        if: matrix.mode == 'arch'
+        run: pacman -Syu --noconfirm --needed python curl xorg-server-xvfb xorg-xauth dbus
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist
+      - name: Install with install.sh and start the app
+        shell: bash
+        run: scripts/release/verify-install.sh "$TAG" dist "${{ matrix.mode }}"
+
+  verify-windows:
+    name: install and start (Windows installer)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages-windows
+          path: dist
+      - name: Install silently, start, start again, uninstall silently
+        shell: pwsh
+        run: ./scripts/release/verify-install-windows.ps1 -Dist dist

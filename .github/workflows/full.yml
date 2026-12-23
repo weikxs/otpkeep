@@ -2,14 +2,20 @@ name: Full
 
 # The runs a pull request leaves out, on demand (Actions >
 # Full > Run workflow): clippy and the tests on macOS and Windows, the iOS and
-# Android builds, the installer size, and fuzzing. Nothing requires these jobs
-# to merge.
+# Android builds, the five release packages (each at most 20 MB, installed and
+# started; packages.yml), and fuzzing. "Packages only" runs just the packages.
+# Nothing requires these jobs to merge.
 on:
   # The weekly run is off for now; only the Run workflow button starts it.
   # To turn it back on, uncomment these two lines.
   # schedule:
   #   - cron: "41 4 * * 1"
   workflow_dispatch:
+    inputs:
+      packages_only:
+        description: Packages only
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,6 +27,7 @@ env:
 jobs:
   rust:
     name: rust (${{ matrix.os }})
+    if: ${{ !inputs.packages_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -44,6 +51,7 @@ jobs:
 
   ios:
     name: ios (simulator build)
+    if: ${{ !inputs.packages_only }}
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -56,6 +64,7 @@ jobs:
 
   android:
     name: android (debug build)
+    if: ${{ !inputs.packages_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -76,30 +85,28 @@ jobs:
         working-directory: ${{ env.UI_DIR }}
         run: pnpm tauri android build --debug --apk --target aarch64 --ci
 
-  size:
-    name: installer size (at most 20 MB)
+  version:
+    name: version in the repository
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.read.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
-      - name: Build release bundles
-        working-directory: ${{ env.UI_DIR }}
-        run: pnpm tauri build --bundles deb --ci
-      - name: Check size
-        run: |
-          limit=$((20 * 1024 * 1024))
-          for file in target/release/bundle/deb/*.deb; do
-            size=$(stat -c %s "$file")
-            echo "$file: $size bytes"
-            if [ "$size" -gt "$limit" ]; then
-              echo "::error::$file is larger than 20 MB"
-              exit 1
-            fi
-          done
+      - id: read
+        run: echo "version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+
+  # The five release packages, each at most 20 MB, installed and started as the release workflow does.
+  packages:
+    name: packages
+    needs: version
+    uses: ./.github/workflows/packages.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      tag: v${{ needs.version.outputs.version }}
 
   fuzz:
     name: fuzz (10 minutes per target)
+    if: ${{ !inputs.packages_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 100
     steps:
