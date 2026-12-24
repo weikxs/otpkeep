@@ -291,7 +291,13 @@ fn random_adversarial_graphs_follow_the_rules_in_any_order() {
             expected,
             "seed {seed}"
         );
-        assert!(state.members.len() <= MAX_GROUP_MEMBERS, "seed {seed}");
+        // Each join checks the limit in its own past, so concurrent admissions by different members may pass
+        // it, by at most one per admitter.
+        let admitters: BTreeSet<_> = state.members.values().map(|m| m.added_by).collect();
+        assert!(
+            state.members.len() <= MAX_GROUP_MEMBERS + admitters.len(),
+            "seed {seed}"
+        );
         for removed in &state.removed {
             assert!(!state.is_member(*removed), "seed {seed}");
         }
