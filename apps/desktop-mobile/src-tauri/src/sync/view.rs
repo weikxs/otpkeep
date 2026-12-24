@@ -48,6 +48,8 @@ pub enum AskKind {
 #[serde(rename_all = "camelCase")]
 pub struct PeerView {
     pub name: String,
+    /// False when `name` is only what the device says about itself: shown as unconfirmed.
+    pub name_verified: bool,
     pub fingerprint: String,
     pub short_fingerprint: String,
     pub platform: &'static str,
@@ -57,6 +59,7 @@ impl PeerView {
     pub fn of(peer: &PeerInfo) -> Self {
         Self {
             name: peer.lan_name.clone(),
+            name_verified: peer.name_verified,
             fingerprint: peer.fingerprint.clone(),
             short_fingerprint: short_fingerprint(peer.device),
             platform: platform_name(peer.platform),

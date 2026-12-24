@@ -59,10 +59,17 @@ export function SessionPanel({ session, api, text, clock }: SessionPanelProps) {
         <div class="ask" role="alertdialog" aria-label={session.ask.kind === "allow" ? text.allowTitle : text.checkTitle}>
           <p class="preview-title">{session.ask.kind === "allow" ? text.allowTitle : text.checkTitle}</p>
           {session.ask.kind === "allow" && session.peer ? (
-            <p>{text.allowBody(session.peer.name, session.peer.fingerprint, session.peer.platform)}</p>
+            <p>
+              {text.allowBody(
+                session.peer.fingerprint,
+                session.peer.name,
+                session.peer.platform,
+                session.peer.nameVerified !== false,
+              )}
+            </p>
           ) : (
             <>
-              <p>{text.checkBody(peerName)}</p>
+              <p>{text.checkBody(peerName, session.peer?.nameVerified === true)}</p>
               <p class="big-code" data-testid="sas">
                 {spaced(session.ask.sas ?? "")}
               </p>

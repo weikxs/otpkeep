@@ -244,3 +244,35 @@ mod management {
         rows.iter().find(|r| r.device == device).unwrap().clone()
     }
 }
+
+#[test]
+fn a_group_made_by_an_earlier_version_neither_changes_nor_admits() {
+    use crate::testing::{identity, legacy_doc, legacy_events};
+
+    let old = legacy_doc(1, &legacy_events());
+    let b = identity(2);
+
+    assert!(super::needs_repair(&old));
+    assert_eq!(
+        super::rename_self(&old, "Office Mac", MINUTE_MS).err(),
+        Some(GroupError::OldFormat)
+    );
+    assert_eq!(
+        super::remove_member(&old, b.device_id(), MINUTE_MS).err(),
+        Some(GroupError::OldFormat)
+    );
+    assert_eq!(
+        admit(
+            &old,
+            b.device_id(),
+            b.dx_public(),
+            &b.dx_cert(),
+            Platform::Linux,
+            0
+        )
+        .err(),
+        Some(GroupError::OldFormat)
+    );
+    let fresh = found_group(&alone(3), Platform::Linux, "Linux", MINUTE_MS).unwrap();
+    assert!(!super::needs_repair(&fresh));
+}

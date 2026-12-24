@@ -16,6 +16,8 @@ export interface GroupView {
   me?: DeviceView;
   devices: DeviceView[];
   full: boolean;
+  /** The group was made by an earlier version: leave it and pair the devices again. */
+  needsRepair?: boolean;
   hasEntries: boolean;
 }
 
@@ -23,6 +25,8 @@ export type SessionKind = "syncWindow" | "pairWindow" | "syncJoin" | "pairJoin";
 
 export interface PeerView {
   name: string;
+  /** False when the name is only what the device says about itself (it is not a member yet). */
+  nameVerified?: boolean;
   fingerprint: string;
   shortFingerprint: string;
   platform: string;

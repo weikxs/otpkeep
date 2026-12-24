@@ -87,7 +87,9 @@ impl Syncer {
                 WindowOutcome::Synced { peer, result } => {
                     (Some(peer), saved("SYNCED", result.doc, result.overwritten))
                 }
-                WindowOutcome::Removed { keep } => (last_peer, saved("REMOVED", *keep, Vec::new())),
+                WindowOutcome::Removed { keep, code } => {
+                    (last_peer, saved(stop_code(code), *keep, Vec::new()))
+                }
                 WindowOutcome::Closed(reason) => (last_peer, Ended::Stop(close_code(reason))),
                 WindowOutcome::Stopped(code) => (last_peer, Ended::Stop(stop_code(code))),
             };
@@ -176,6 +178,7 @@ impl Syncer {
             window_random,
             wait_ms,
             timers: Timers::default(),
+            persist: self.persist_doc(),
         };
         let (events, asks) = mpsc::channel(4);
         let current = self.current_doc(start.doc);

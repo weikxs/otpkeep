@@ -17,6 +17,10 @@ use super::{Core, CoreError, Vault};
 /// This device and the members of its group, for the sync page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts the sync page shows"
+)]
 pub struct GroupView {
     pub in_group: bool,
     /// This device's name, short and full fingerprint (only in a group).
@@ -27,6 +31,8 @@ pub struct GroupView {
     pub full: bool,
     /// Whether this device has entries (joining then merges or replaces them).
     pub has_entries: bool,
+    /// The group was made by an earlier version: it no longer syncs; leave it and pair again.
+    pub needs_repair: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -91,6 +97,7 @@ impl Core {
                     devices: Vec::new(),
                     full: false,
                     has_entries: false,
+                    needs_repair: false,
                 });
             }
             Vault::Open { service, .. } => service.doc(),
@@ -104,6 +111,7 @@ impl Core {
                 devices: Vec::new(),
                 full: false,
                 has_entries,
+                needs_repair: false,
             });
         }
         let rows = device_rows(doc, now).map_err(group_error)?;
@@ -118,6 +126,7 @@ impl Core {
             devices,
             full,
             has_entries,
+            needs_repair: keep_sync::group::needs_repair(doc),
         })
     }
 
@@ -180,6 +189,18 @@ impl Core {
         // Last, so a merge with the current data cannot bring a cleared tombstone back.
         let doc = prune_settled_tombstones(&doc, now);
         Ok(service.commit_synced(doc, overwritten)?)
+    }
+
+    /// Saves what a running session must not lose (a pairing's new join), merged into the current data. The
+    /// session's own result is merged with the current data again when it ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError`] when it cannot be saved.
+    pub fn save_during_session(&mut self, doc: &VaultDoc) -> Result<(), CoreError> {
+        let service = self.writable()?;
+        let merged = merge(service.doc(), doc, &[]);
+        Ok(service.commit_synced(merged, &[])?)
     }
 
     /// Writes an encrypted copy of the current data before pairing replaces it.

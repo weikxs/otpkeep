@@ -21,7 +21,7 @@ use keep_vault::{
     DeviceId, Entry, EntryId, Extra, Field, Hlc, KeyMaterial, SyncGroup, Tombstone, VaultDoc,
 };
 
-use crate::membership::{merge_events, merge_presence};
+use crate::membership::{merge_member_events, merge_presence};
 
 /// Our state merged with theirs. Only the synced parts change: entries, tombstones and the group's events
 /// and presence. `participants` are the two devices in the session; both are recorded as holding every
@@ -269,9 +269,12 @@ fn merge_group(ours: Option<&SyncGroup>, theirs: Option<&SyncGroup>) -> Option<S
     let Some(theirs) = theirs.filter(|t| t.group_id == ours.group_id) else {
         return Some(ours.clone());
     };
+    let merged = merge_member_events(&ours.group_id, ours.anchor, &ours.events, &theirs.events);
     Some(SyncGroup {
-        events: merge_events(&ours.group_id, &ours.events, &theirs.events),
+        events: merged.events,
         presence: merge_presence(&ours.presence, &theirs.presence),
+        // Only our own mark or the merge's own overflow: the other side's mark is just its claim.
+        needs_repair: ours.needs_repair || merged.overflow,
         ..ours.clone()
     })
 }

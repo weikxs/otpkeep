@@ -5,7 +5,9 @@ mod ops;
 use std::collections::{BTreeMap, BTreeSet};
 
 use keep_sync::identity::{DeviceIdentity, device_tag};
-use keep_sync::membership::{Membership, membership, merge_events, sign_event};
+use keep_sync::membership::{
+    Membership, event_id, is_root, membership, merge_events, root_marker, sign_causal,
+};
 use keep_sync::session::{SyncStop, share_membership, sync_data};
 use keep_vault::{
     DeviceId, DeviceTag, EntryId, Extra, Hlc, MemberEvent, MemberKind, Platform, SyncGroup,
@@ -101,27 +103,30 @@ impl World {
             .map(|_| DeviceIdentity::from_seeds(&rng.bytes(), &rng.bytes(), &GROUP))
             .collect();
         let founder = &identities[0];
-        let events: Vec<MemberEvent> = identities
-            .iter()
-            .zip(1u64..)
-            .map(|(joined, n)| {
-                sign_event(
-                    founder,
-                    &GROUP,
-                    MemberKind::Join {
-                        device: joined.device_id(),
-                        dx_public: joined.dx_public(),
-                        dx_cert: joined.dx_cert(),
-                        platform: Platform::Linux,
-                    },
-                    Hlc {
-                        wall_ms: START_MS - DAY_MS + n,
-                        logical: 0,
-                        device: device_tag(founder.device_id()),
-                    },
-                )
-            })
-            .collect();
+        // The founder roots the group and adds every other device, each join after the last.
+        let mut events: Vec<MemberEvent> = Vec::new();
+        for (joined, n) in identities.iter().zip(1u64..) {
+            let parents = events.last().map_or_else(
+                || vec![root_marker(&GROUP)],
+                |last| vec![event_id(&GROUP, last)],
+            );
+            events.push(sign_causal(
+                founder,
+                &GROUP,
+                MemberKind::Join {
+                    device: joined.device_id(),
+                    dx_public: joined.dx_public(),
+                    dx_cert: joined.dx_cert(),
+                    platform: Platform::Linux,
+                },
+                Hlc {
+                    wall_ms: START_MS - DAY_MS + n,
+                    logical: 0,
+                    device: device_tag(founder.device_id()),
+                },
+                &parents,
+            ));
+        }
         let devices = identities
             .into_iter()
             .zip(0u8..)
@@ -213,7 +218,12 @@ impl World {
     /// Returns whether the two devices synced.
     pub fn sync_pair(&mut self, opener: usize, joiner: usize, disconnect: bool, seed: u64) -> bool {
         let (a, b) = (&self.devices[opener], &self.devices[joiner]);
-        let pair_events = merge_events(&GROUP, &group(&a.doc).events, &group(&b.doc).events);
+        let pair_events = merge_events(
+            &GROUP,
+            group(&a.doc).anchor,
+            &group(&a.doc).events,
+            &group(&b.doc).events,
+        );
         let pair_view = membership(&SyncGroup {
             events: pair_events,
             ..group(&a.doc).clone()
@@ -455,6 +465,8 @@ fn empty_doc(n: u8, identity: &DeviceIdentity, events: &[MemberEvent]) -> VaultD
             tag_key: [7; 32],
             events: events.to_vec(),
             presence: BTreeMap::new(),
+            anchor: anchor_of(events),
+            needs_repair: false,
             extra: Extra::new(),
         }),
         device: Some(identity.secrets()),
@@ -512,8 +524,18 @@ fn group_with(events: &[MemberEvent]) -> SyncGroup {
         tag_key: [7; 32],
         events: events.to_vec(),
         presence: BTreeMap::new(),
+        anchor: anchor_of(events),
+        needs_repair: false,
         extra: Extra::new(),
     }
+}
+
+/// Every device holds the founder's root.
+fn anchor_of(events: &[MemberEvent]) -> Option<[u8; 32]> {
+    events
+        .iter()
+        .find(|e| is_root(&GROUP, e))
+        .map(|e| event_id(&GROUP, e))
 }
 
 pub fn group(doc: &VaultDoc) -> &SyncGroup {

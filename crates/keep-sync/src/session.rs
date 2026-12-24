@@ -8,7 +8,7 @@ use keep_vault::{DeviceId, EntryId, Hlc, Tombstone, VaultDoc};
 
 use crate::digest::{PeerClock, check_peer_clock, state_digest};
 use crate::housekeeping::dedupe;
-use crate::membership::{membership, merge_events};
+use crate::membership::{membership, merge_events, merge_member_events};
 use crate::merge::merge;
 
 /// Why a session stopped. Neither side changes anything.
@@ -101,7 +101,10 @@ pub fn share_membership(opener: &VaultDoc, joiner: &VaultDoc) -> (VaultDoc, Vaul
         if let (Some(group), Some(other)) = (doc.group.as_mut(), theirs.group.as_ref())
             && group.group_id == other.group_id
         {
-            group.events = merge_events(&group.group_id, &group.events, &other.events);
+            let merged =
+                merge_member_events(&group.group_id, group.anchor, &group.events, &other.events);
+            group.events = merged.events;
+            group.needs_repair |= merged.overflow;
         }
         doc
     };
@@ -122,7 +125,7 @@ fn check_members(
         return Err(SyncStop::OtherGroup);
     }
     let group = keep_vault::SyncGroup {
-        events: merge_events(&ours.group_id, &ours.events, &theirs.events),
+        events: merge_events(&ours.group_id, ours.anchor, &ours.events, &theirs.events),
         ..ours.clone()
     };
     let members = membership(&group);

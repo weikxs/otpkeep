@@ -115,7 +115,7 @@ pub(crate) fn sync_wait(
         WindowOutcome::Synced { peer, result } => {
             commit(&mut service, &peer, &result.doc, &result.overwritten, now())
         }
-        WindowOutcome::Removed { keep } => Err(removed(&mut service, *keep)),
+        WindowOutcome::Removed { keep, code } => Err(removed(&mut service, *keep, code)),
         WindowOutcome::Closed(reason) => Err(closed(reason)),
         WindowOutcome::Stopped(code) => Err(stopped(code)),
     }
@@ -170,7 +170,7 @@ pub(crate) fn sync_join(
         JoinOutcome::Synced { peer, result } => {
             commit(&mut service, &peer, &result.doc, &result.overwritten, now())
         }
-        JoinOutcome::Removed { keep } => Err(removed(&mut service, *keep)),
+        JoinOutcome::Removed { keep, code } => Err(removed(&mut service, *keep, code)),
         JoinOutcome::Busy => Err(stopped(keep_sync::channel::message::ErrorCode::Busy)),
         JoinOutcome::WrongCode => Err(stopped(keep_sync::channel::message::ErrorCode::CodeWrong)),
         JoinOutcome::Unreachable => Err(not_synced(
@@ -214,9 +214,13 @@ pub(super) fn commit(
     })
 }
 
-fn removed(service: &mut VaultService, keep: VaultDoc) -> CliError {
+fn removed(
+    service: &mut VaultService,
+    keep: VaultDoc,
+    code: keep_sync::channel::message::ErrorCode,
+) -> CliError {
     let _ = service.commit_synced(keep, &[]);
-    stopped(keep_sync::channel::message::ErrorCode::Removed)
+    stopped(code)
 }
 
 pub(super) fn closed(reason: CloseReason) -> CliError {
@@ -257,11 +261,18 @@ fn own_name(doc: &VaultDoc, identity: &DeviceIdentity) -> String {
     keep_link::device::own_name(doc, identity)
 }
 
+/// The peer as shown in prompts: the fingerprint first, so nothing in the name can shift or hide it, then the
+/// name, marked when it is only what the device says about itself.
 pub(super) fn describe(peer: &PeerInfo) -> String {
+    let unconfirmed = if peer.name_verified {
+        ""
+    } else {
+        ", name not confirmed"
+    };
     format!(
-        "{} · {} ({})",
-        peer.lan_name,
+        "{} \"{}\" ({}{unconfirmed})",
         peer.fingerprint,
+        peer.lan_name,
         super::platform_name(peer.platform)
     )
 }
