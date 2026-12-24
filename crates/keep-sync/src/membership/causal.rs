@@ -411,12 +411,12 @@ impl<'a> Graph<'a> {
     /// `limit` events besides names.
     ///
     /// Kept, with all their ancestors: the root; every event of a current member; the counting joins on each
-    /// member's admission chain; the first removal of each removed device that ever had a counting join; each
-    /// member's latest name; for each forked device the lowest-id pair of its events that do not see each
-    /// other; and, for every kept join that does not count, the lowest-id removal or fork that stops it.
-    /// Dropping the rest changes no member (only removals of devices that were never members can go), and
-    /// keeping the kept set again keeps all of it. Over the limit, every kept removal with its
-    /// ancestry is still kept and the rest follows in canonical order while it fits.
+    /// member's admission chain; the first removal of each removed device; each member's latest name; for each
+    /// forked device the lowest-id pair of its events that do not see each other; and, for every kept join
+    /// that does not count, a removal or conflicting event of its author that stops it. Dropping the rest
+    /// changes no result, and keeping the kept set again keeps all of it. The first removals, fork pairs and
+    /// stoppers are pinned: over the limit they stay with their ancestry, and the rest follows in canonical
+    /// order while it fits.
     pub(crate) fn kept(&self, limit: usize) -> (Vec<&'a MemberEvent>, bool) {
         let len = self.events.len();
         let state = self.membership();
@@ -448,17 +448,11 @@ impl<'a> Graph<'a> {
                 next = self.counting_join(self.events[j].author, Scope::Everything, memo);
             }
         }
-        // A removal matters only for a device that has a counting join: one without can never become a
-        // member, since joins only stop counting as events arrive.
+        // Every removed device keeps its first removal, even one that never counted here: another device may
+        // bring a join of it that counts.
         let mut pinned = Bits::new(len);
-        for (target, removals) in &self.removes {
-            let ever_admitted = self
-                .joins
-                .get(target)
-                .into_iter()
-                .flatten()
-                .any(|&j| self.counts(j, Scope::Everything, memo));
-            if let (true, Some(&first)) = (ever_admitted, removals.first()) {
+        for removals in self.removes.values() {
+            if let Some(&first) = removals.first() {
                 add(&mut keep, first);
                 add(&mut pinned, first);
             }
@@ -476,9 +470,9 @@ impl<'a> Graph<'a> {
                     continue;
                 }
                 if let Some(stop) = self.stopper(j, &keep, memo) {
+                    grew |= !keep.has(stop);
                     add(&mut keep, stop);
                     add(&mut pinned, stop);
-                    grew = true;
                 }
             }
             if !grew {
@@ -488,8 +482,9 @@ impl<'a> Graph<'a> {
         self.within_limit(&keep, &pinned, limit)
     }
 
-    /// For a join that does not count, the lowest-id removal or conflicting event of its author that stops it,
-    /// when none that does is kept yet: with it, the kept events alone keep the join from counting.
+    /// For a join that does not count, the removal or conflicting event of its author that stops it: the
+    /// lowest-id one already kept, or else the lowest-id one. The caller keeps and pins it, so the kept events
+    /// alone keep the join from counting, even over the event limit.
     fn stopper(&self, j: usize, keep: &Bits, memo: &mut Memo) -> Option<usize> {
         if j == 0 || self.counts(j, Scope::Everything, memo) {
             return None;
@@ -514,10 +509,10 @@ impl<'a> Graph<'a> {
             .copied()
             .filter(|&f| self.conflict(f, j));
         let stoppers: Vec<usize> = removals.chain(forks).collect();
-        if stoppers.iter().any(|&r| keep.has(r)) {
-            return None;
-        }
-        stoppers.into_iter().min_by_key(|&r| self.ids[r])
+        let lowest =
+            |candidates: &mut dyn Iterator<Item = usize>| candidates.min_by_key(|&r| self.ids[r]);
+        lowest(&mut stoppers.iter().copied().filter(|&r| keep.has(r)))
+            .or_else(|| lowest(&mut stoppers.iter().copied()))
     }
 
     /// The kept events, or over `limit` the `pinned` ones (removals, fork evidence and stoppers, with their

@@ -106,6 +106,28 @@ fn random_graph(seed: u64, pool: &Pool) -> (MemberEvent, Vec<MemberEvent>) {
             latest.insert(author.device_id(), id(&event));
         }
         events.push(event);
+        // Now and then a device admits and removes another, while a third device admits it concurrently.
+        if rng.below(10) == 0 {
+            let other = pool.pick(&mut rng);
+            let j = sign_causal(author, &GROUP, join_kind(target), stamp, &parents);
+            let r = sign_causal(
+                author,
+                &GROUP,
+                MemberKind::Remove {
+                    device: target.device_id(),
+                },
+                stamp,
+                &[id(&j)],
+            );
+            let concurrent = latest
+                .get(&other.device_id())
+                .copied()
+                .unwrap_or(id(&origin));
+            let elsewhere = sign_causal(other, &GROUP, join_kind(target), stamp, &[concurrent]);
+            latest.insert(author.device_id(), id(&r));
+            latest.insert(other.device_id(), id(&elsewhere));
+            events.extend([j, r, elsewhere]);
+        }
         // Now and then the same device forks into several branches at once, off the same parents.
         if rng.below(8) == 0 {
             for branch in 1..=rng.below(3) + 1 {
@@ -233,6 +255,26 @@ impl<'a> Oracle<'a> {
             })
     }
 
+    /// Devices with a removal or a fork in `scope`.
+    fn removed_set(&self, scope: &BTreeSet<EventId>) -> BTreeSet<DeviceId> {
+        self.in_scope(scope)
+            .flat_map(|(_, e)| match &e.kind {
+                MemberKind::Remove { device } => vec![*device, e.author],
+                _ => vec![e.author],
+            })
+            .filter(|d| self.removed(*d, scope))
+            .collect()
+    }
+
+    /// The joins that count over the valid set.
+    fn counting(&self) -> BTreeSet<EventId> {
+        self.in_scope(&self.valid)
+            .filter(|(_, e)| matches!(e.kind, MemberKind::Join { .. }))
+            .filter(|(j, _)| self.counts(*j, &self.valid))
+            .map(|(j, _)| j)
+            .collect()
+    }
+
     fn members(&self, scope: &BTreeSet<EventId>) -> BTreeSet<DeviceId> {
         self.in_scope(scope)
             .filter_map(|(_, e)| match &e.kind {
@@ -291,24 +333,31 @@ fn random_adversarial_graphs_follow_the_rules_in_any_order() {
             expected,
             "seed {seed}"
         );
-        // Each join checks the member limit in its own causal past (the oracle checks the same), so
-        // admissions that do not see each other may together pass it.
         for removed in &state.removed {
             assert!(!state.is_member(*removed), "seed {seed}");
         }
-        // Pruning changes no member (only removals of devices that were never members may go), and keeping
-        // the kept events again keeps all of them.
-        let unpruned = membership(&group(&origin, valid.clone()));
-        assert_eq!(state.members, unpruned.members, "seed {seed}");
-        // The kept events alone decide every kept join the same way as everything.
+        // Pruning changes nothing: the kept events give the oracle's removed devices, and decide every kept
+        // join as the oracle does over everything.
+        assert_eq!(
+            state.removed,
+            oracle.removed_set(&oracle.valid),
+            "seed {seed}"
+        );
         let kept_ids = ids_of(&kept);
         let counting_kept = counting_joins(&GROUP, anchor, &kept);
-        let counting_all: BTreeSet<EventId> = counting_joins(&GROUP, anchor, &raw)
-            .intersection(&kept_ids)
-            .copied()
-            .collect();
-        assert_eq!(counting_kept, counting_all, "seed {seed}");
-        assert!(state.removed.is_subset(&unpruned.removed), "seed {seed}");
+        let oracle_counting = oracle.counting();
+        assert_eq!(
+            counting_kept,
+            oracle_counting.intersection(&kept_ids).copied().collect(),
+            "seed {seed}"
+        );
+        assert_eq!(
+            counting_joins(&GROUP, anchor, &raw),
+            oracle_counting,
+            "seed {seed}"
+        );
+        let unpruned = membership(&group(&origin, valid.clone()));
+        assert_eq!(state, unpruned, "seed {seed}");
         assert_eq!(canonical_events(&GROUP, anchor, &kept), kept, "seed {seed}");
 
         // I3: removals only grow as events arrive (every prefix of the canonical order is a causal past).
@@ -376,9 +425,26 @@ fn converge(seed: u64, origin: &MemberEvent, raw: &[MemberEvent]) {
     assert_eq!(stores[0], stores[1], "seed {seed}");
     assert_eq!(stores[1], stores[2], "seed {seed}");
     let together: Vec<MemberEvent> = parts.concat();
+    let oracle = Oracle::new(&together, anchor);
+    let state = membership(&group(origin, stores[0].clone()));
     assert_eq!(
-        membership(&group(origin, stores[0].clone())),
-        membership(&group(origin, canonical_events(&GROUP, anchor, &together))),
+        state.members.keys().copied().collect::<BTreeSet<_>>(),
+        oracle.members(&oracle.valid),
+        "seed {seed}"
+    );
+    assert_eq!(
+        state.removed,
+        oracle.removed_set(&oracle.valid),
+        "seed {seed}"
+    );
+    let store_ids = ids_of(&stores[0]);
+    assert_eq!(
+        counting_joins(&GROUP, anchor, &stores[0]),
+        oracle
+            .counting()
+            .intersection(&store_ids)
+            .copied()
+            .collect(),
         "seed {seed}"
     );
 }

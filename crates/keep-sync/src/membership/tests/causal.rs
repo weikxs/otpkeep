@@ -819,7 +819,7 @@ fn keeping_the_kept_events_again_keeps_all_of_them() {
 }
 
 #[test]
-fn a_flood_of_puppets_a_removed_device_admits_and_removes_costs_nothing() {
+fn a_flood_of_puppets_a_removed_device_admits_and_removes_admits_no_one() {
     let (origin, [j2, j3, j4]) = four();
     let removal = remove(&device(2), &device(3), 5, &[&j4]);
     let mut events = with(&origin, &[j2, j3, j4.clone()], &[&removal]);
@@ -838,8 +838,8 @@ fn a_flood_of_puppets_a_removed_device_admits_and_removes_costs_nothing() {
 
     let kept = merged(&origin, &events);
 
+    // Every removal is kept (that costs space, which a new pairing recovers), and no puppet counts.
     assert!(kept.contains(&removal));
-    assert!(kept.len() < 12, "{} kept", kept.len());
     let state = received(&origin, &events);
     assert!(state.is_removed(device(3).device_id()));
     assert_eq!(members(&state), ids(&[&device(1), &device(2), &device(4)]));
@@ -896,4 +896,34 @@ fn a_join_stopped_by_a_branch_the_kept_witnesses_do_not_show_stays_stopped() {
     let only_kept = membership(&group(&origin, kept.clone()));
     assert!(!only_kept.is_member(device(6).device_id()));
     assert!(!only_kept.is_member(removed.device_id()));
+}
+
+#[test]
+fn a_removal_of_a_device_that_never_counted_here_is_kept_for_a_join_that_counts_elsewhere() {
+    let founder = device(1);
+    let (d, e, a) = (device(2), device(3), device(4));
+    let origin = root(&founder, 1);
+    let j_d = join(&founder, &d, 2, &[&origin]);
+    let j_e = join(&founder, &e, 3, &[&j_d]);
+    let j_a2 = join(&d, &a, 4, &[&j_d]);
+    let r_a = remove(&d, &a, 5, &[&j_a2]);
+    let r_d = remove(&founder, &d, 6, &[&j_e]);
+    let j_a1 = join(&e, &a, 7, &[&j_e]);
+    let anchor = Some(id(&origin));
+
+    // One device holds everything but the second join of A; another holds that join.
+    let second = merged(
+        &origin,
+        &[origin.clone(), j_d.clone(), j_e.clone(), j_a2, r_a, r_d],
+    );
+    let first = merged(&origin, &[origin.clone(), j_d, j_e, j_a1]);
+    let together = merge_events(&GROUP, anchor, &first, &second);
+
+    let state = membership(&group(&origin, together));
+    assert!(
+        state.is_removed(a.device_id()),
+        "A was removed before its other join"
+    );
+    assert!(!state.is_member(a.device_id()));
+    assert!(state.is_removed(d.device_id()));
 }
