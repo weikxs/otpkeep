@@ -9,7 +9,6 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-keep-ble = { path = "../crates/keep-ble" }
 keep-find = { path = "../crates/keep-find" }
 keep-keyuri = { path = "../crates/keep-keyuri" }
 keep-passcode = { path = "../crates/keep-passcode" }
