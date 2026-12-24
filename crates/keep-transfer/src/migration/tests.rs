@@ -372,10 +372,10 @@ fn long_field(tag: u8, bytes: &[u8]) -> Vec<u8> {
 /// The size of a transfer code's payload: its `data` parameter, percent-decoded and then Base64-decoded.
 fn payload_len(link: &str) -> usize {
     let data = link.split_once("data=").unwrap().1;
-    let base64 = percent_encoding::percent_decode_str(data)
+    let encoded = percent_encoding::percent_decode_str(data)
         .decode_utf8()
         .unwrap();
-    STANDARD.decode(base64.as_bytes()).unwrap().len()
+    STANDARD.decode(encoded.as_bytes()).unwrap().len()
 }
 
 #[test]

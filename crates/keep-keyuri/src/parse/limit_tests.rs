@@ -37,7 +37,7 @@ fn a_secret_longer_than_the_limit_is_refused_by_its_length_only() {
 
 #[test]
 fn a_typed_secret_longer_than_the_limit_is_refused() {
-    let typed = base32::encode(&vec![7; MAX_SECRET_BYTES + 1]);
+    let typed = base32::encode(&[7; MAX_SECRET_BYTES + 1]);
 
     assert!(matches!(
         parse_secret(&typed),
