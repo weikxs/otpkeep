@@ -68,8 +68,15 @@ pub struct SheetRead {
 /// Writes a sheet. It contains secrets, so it is wiped from memory when dropped.
 #[must_use]
 pub fn write_sheet(entries: &[SheetEntry<'_>]) -> Zeroizing<String> {
-    let mut text = Zeroizing::new(String::new());
-    for (index, entry) in entries.iter().enumerate() {
+    let links: Vec<Zeroizing<String>> = entries.iter().map(|e| write_key_uri(e.uri)).collect();
+    // Sized up front: a growing buffer would leave copies of the secrets behind in freed memory.
+    let capacity = entries
+        .iter()
+        .zip(&links)
+        .map(|(entry, link)| entry_capacity(entry, link))
+        .sum();
+    let mut text = Zeroizing::new(String::with_capacity(capacity));
+    for (index, (entry, link)) in entries.iter().zip(&links).enumerate() {
         if index > 0 {
             text.push('\n');
         }
@@ -80,10 +87,23 @@ pub fn write_sheet(entries: &[SheetEntry<'_>]) -> Zeroizing<String> {
         if !entry.note.is_empty() {
             let _ = writeln!(text, "# {NOTE_PREFIX} {}", escape(entry.note));
         }
-        text.push_str(&write_key_uri(entry.uri));
+        text.push_str(link);
         text.push('\n');
     }
     text
+}
+
+/// An upper bound on the bytes one entry takes: a blank line, `# title`, `# note: …` (escaping at most doubles
+/// the note) and the link.
+fn entry_capacity(entry: &SheetEntry<'_>, link: &str) -> usize {
+    const LINE_MARKS: usize = 8;
+    1 + LINE_MARKS
+        + entry.title.len()
+        + LINE_MARKS
+        + NOTE_PREFIX.len()
+        + entry.note.len() * 2
+        + link.len()
+        + 1
 }
 
 /// Reads a sheet. A title or note applies to the next link only.

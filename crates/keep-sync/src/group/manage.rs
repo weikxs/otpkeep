@@ -3,10 +3,10 @@
 
 use keep_vault::{DeviceId, DeviceTag, MemberKind, Platform, VaultDoc};
 
-use super::{GroupError, identity_of, rename_event, tick};
+use super::{GroupError, causal_group, identity_of, rename_event, tick};
 use crate::channel::hello::is_valid_lan_name;
 use crate::identity::full_fingerprint;
-use crate::membership::{membership, sign_event};
+use crate::membership::{membership, sign_next};
 
 /// `PEER_STALE_WARN`: a member not synced for this long may be behind.
 pub const PEER_STALE_WARN_MS: u64 = 30 * 24 * 60 * 60 * 1000;
@@ -23,7 +23,7 @@ pub fn remove_member(
     device: DeviceId,
     now_ms: u64,
 ) -> Result<VaultDoc, GroupError> {
-    let group = doc.group.as_ref().ok_or(GroupError::NotInGroup)?;
+    let group = causal_group(doc)?;
     let members = membership(group);
     if members.is_removed(device) {
         return Err(GroupError::Removed);
@@ -32,16 +32,18 @@ pub fn remove_member(
         return Err(GroupError::NotAMember);
     }
     let identity = identity_of(doc)?;
-    let group_id = group.group_id;
     let mut changed = doc.clone();
-    let removal = sign_event(
+    let removal = sign_next(
+        group,
         &identity,
-        &group_id,
         MemberKind::Remove { device },
         tick(&mut changed, now_ms),
     );
     if let Some(group) = changed.group.as_mut() {
         group.events.push(removal);
+        if !membership(group).is_removed(device) {
+            return Err(GroupError::CannotRecord);
+        }
     }
     tracing::info!("signed a member removal");
     Ok(changed)
@@ -74,14 +76,16 @@ pub fn leave_group(doc: &VaultDoc) -> Result<VaultDoc, GroupError> {
 ///
 /// Returns [`GroupError::NotInGroup`] or [`GroupError::BadName`].
 pub fn rename_self(doc: &VaultDoc, lan_name: &str, now_ms: u64) -> Result<VaultDoc, GroupError> {
-    let group = doc.group.as_ref().ok_or(GroupError::NotInGroup)?;
+    if doc.group.is_none() {
+        return Err(GroupError::NotInGroup);
+    }
     if !is_valid_lan_name(lan_name) {
         return Err(GroupError::BadName);
     }
+    let group = causal_group(doc)?;
     let identity = identity_of(doc)?;
-    let group_id = group.group_id;
     let mut changed = doc.clone();
-    let rename = rename_event(&identity, &group_id, lan_name, tick(&mut changed, now_ms));
+    let rename = rename_event(&identity, group, lan_name, tick(&mut changed, now_ms));
     if let Some(group) = changed.group.as_mut() {
         group.events.push(rename);
     }

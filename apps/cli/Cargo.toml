@@ -12,7 +12,6 @@ name = "otpkeep"
 path = "src/main.rs"
 
 [dependencies]
-tracing = "0.1"
 keep-find = { path = "../../crates/keep-find" }
 keep-keyuri = { path = "../../crates/keep-keyuri" }
 keep-passcode = { path = "../../crates/keep-passcode" }
@@ -25,11 +24,11 @@ zeroize = "1.9"
 keep-sync = { path = "../../crates/keep-sync" }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 qrcode = { version = "0.14", default-features = false }
-keep-ble = { path = "../../crates/keep-ble" }
 keep-link = { path = "../../crates/keep-link" }
 
 [dev-dependencies]
 tempfile = "3.27"
+tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 [lints]

@@ -83,7 +83,8 @@ CI) and review.
 
 - **Tests never touch real user data.** All test files live under `/tmp/otpkeep-test/` (`make test` sets
   `TMPDIR`). Tests never read or write the real data directory and never use the real system keystore: they use
-  an in-memory keystore (`OTPKEEP_KEYSTORE=memory`) and a data folder under `/tmp` (`OTPKEEP_DATA_DIR`).
+  an in-memory keystore (`OTPKEEP_KEYSTORE=memory`) and a data folder under `/tmp` (`OTPKEEP_DATA_DIR`). Only
+  debug builds honour `OTPKEEP_KEYSTORE`; a release build needs the `keep-platform/test-switches` feature.
 - **Pictures:** README screenshots are drawn only by the `readme-shots` browser test from demo data
   (`README_SHOTS=../../docs/images pnpm e2e readme-shots`), so they show nothing of the machine that makes them.
 - Each contributor may add their own real identifiers, one regular expression per line, to the git-ignored

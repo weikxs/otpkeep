@@ -33,7 +33,7 @@ impl Notify for Seen {
 }
 
 struct Device {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     core: SharedCore,
     sync: Syncer,
     seen: Arc<Seen>,
@@ -79,7 +79,7 @@ fn device(directory: &WindowDirectory, links: &str) -> Device {
         Arc::new(now),
     );
     Device {
-        _dir: dir,
+        dir,
         core,
         sync,
         seen,
@@ -355,8 +355,7 @@ async fn an_edit_made_during_a_session_survives_its_result() {
     .unwrap();
 
     // A session's result computed from the data as it was before the edit.
-    let me = keep_vault::DeviceId([1; 32]);
-    core.commit_session(before, &[], &[me, me]).unwrap();
+    core.commit_session(before, &[]).unwrap();
 
     assert_eq!(titles_of(&core), ["A", "Meanwhile"]);
 }
@@ -379,8 +378,7 @@ async fn a_session_result_ahead_of_the_data_keeps_local_edits_and_counters() {
     core.next_hotp(&token).unwrap();
     // The session's result is stamped later than both, as a peer with a faster clock would make it.
     result.clock.wall_ms += 60_000;
-    let me = keep_vault::DeviceId([1; 32]);
-    core.commit_session(result, &[], &[me, me]).unwrap();
+    core.commit_session(result, &[]).unwrap();
 
     assert!(titles_of(&core).contains(&"Renamed".to_owned()));
     let saved = core.session_start().unwrap().doc;
@@ -390,4 +388,135 @@ async fn a_session_result_ahead_of_the_data_keeps_local_edits_and_counters() {
         .find(|e| e.id.to_string() == token)
         .map(|e| e.key.value.counter);
     assert_eq!(counter, Some(1), "the counter never goes back");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_window_stops_announcing_at_once_so_only_one_window_is_ever_open() {
+    let directory = WindowDirectory::default();
+    let a = device(&directory, "otpauth://totp/A:a?secret=JBSWY3DPEHPK3PXP");
+    let b = device(&directory, "");
+    a.sync.open_pair_window(Some("设备 A"), None).await.unwrap();
+    a.sync.close();
+    a.sync.open_pair_window(Some("设备 A"), None).await.unwrap();
+    let code = a.sync.view().session.unwrap().code.unwrap();
+
+    let found = b.sync.search(Looking::Pair).await.unwrap();
+
+    assert_eq!(found.len(), 1, "the closed window was still announced");
+    b.sync
+        .join_pair(&PairWith::Found { index: 0, code }, Some("设备 B"), false)
+        .unwrap();
+    answer_until_done(&[&a, &b], true).await;
+    assert_eq!(b.sync.view().last.unwrap().code, "PAIRED");
+}
+
+/// A opens a pairing window and B finds it; returns the code shown on A.
+async fn pairing_found(a: &Device, b: &Device) -> String {
+    a.sync.open_pair_window(Some("设备 A"), None).await.unwrap();
+    let code = a.sync.view().session.unwrap().code.unwrap();
+    let found = b.sync.search(Looking::Pair).await.unwrap();
+    assert_eq!(found.len(), 1);
+    code
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replacing_entries_that_cannot_be_backed_up_does_not_start_pairing() {
+    let directory = WindowDirectory::default();
+    let a = device(&directory, "otpauth://totp/A:a?secret=JBSWY3DPEHPK3PXP");
+    let b = device(&directory, "otpauth://totp/B:b?secret=GEZDGNBVGY3TQOJQ");
+    // A file where the backups folder belongs: no backup can be written.
+    std::fs::write(b.dir.path().join("backups"), b"").unwrap();
+    let code = pairing_found(&a, &b).await;
+
+    let refused = b
+        .sync
+        .join_pair(&PairWith::Found { index: 0, code }, Some("设备 B"), true)
+        .unwrap_err();
+
+    assert_eq!(refused.0, "SAVE_FAILED");
+    assert!(b.sync.view().session.is_none());
+    assert_eq!(titles(&b), ["B"], "the entries stay");
+    a.sync.close();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replacing_backs_up_entries_in_the_trash_too() {
+    let directory = WindowDirectory::default();
+    let a = device(&directory, "otpauth://totp/A:a?secret=JBSWY3DPEHPK3PXP");
+    let b = device(&directory, "otpauth://totp/B:b?secret=GEZDGNBVGY3TQOJQ");
+    {
+        let mut core = b.core.lock().unwrap();
+        let id = core.list("").unwrap()[0].id.clone();
+        core.trash(&id).unwrap();
+    }
+    let code = pairing_found(&a, &b).await;
+
+    b.sync
+        .join_pair(&PairWith::Found { index: 0, code }, Some("设备 B"), true)
+        .unwrap();
+    answer_until_done(&[&a, &b], true).await;
+
+    assert_eq!(b.sync.view().last.unwrap().code, "PAIRED");
+    let backups: Vec<_> = std::fs::read_dir(b.dir.path().join("backups"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        backups.iter().any(|name| name.starts_with("pre-pairing-")),
+        "{backups:?}"
+    );
+}
+
+#[test]
+fn saving_a_session_result_clears_old_tombstones_every_member_holds() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let dir = tempfile::Builder::new()
+        .prefix("app-sync-")
+        .tempdir()
+        .unwrap();
+    let clock = Arc::new(AtomicU64::new(now()));
+    let ticking = Arc::clone(&clock);
+    let mut core = Core::start(
+        Some(VaultPaths::new(dir.path())),
+        Box::new(MemoryKeystore::new()),
+        Arc::new(move || ticking.load(Ordering::SeqCst)),
+        WAIT,
+    );
+    core.session_start().unwrap();
+    core.ensure_group("Demo-Mac").unwrap();
+    let view = core
+        .stage_text("otpauth://totp/Old:a?secret=JBSWY3DPEHPK3PXP")
+        .unwrap();
+    core.commit_staged(
+        &view.token,
+        &Choice {
+            fresh: vec![true],
+            duplicates: Vec::new(),
+        },
+    )
+    .unwrap();
+    let id = core.list("").unwrap()[0].id.clone();
+    core.trash(&id).unwrap();
+    core.purge(&id).unwrap();
+    let me = keep_sync::group::identity_of(&core.session_start().unwrap().doc)
+        .unwrap()
+        .device_id();
+    clock.fetch_add(
+        keep_sync::housekeeping::TOMBSTONE_GRACE_MS + 60_000,
+        Ordering::SeqCst,
+    );
+
+    let unheld = core.session_start().unwrap().doc;
+    assert_eq!(unheld.tombstones.len(), 1);
+    core.commit_session(unheld, &[]).unwrap();
+    assert_eq!(
+        core.session_start().unwrap().doc.tombstones.len(),
+        1,
+        "kept while a member is not known to hold it"
+    );
+    let mut held = core.session_start().unwrap().doc;
+    held.tombstones[0].acked_by = vec![me.0];
+    core.commit_session(held, &[]).unwrap();
+
+    assert!(core.session_start().unwrap().doc.tombstones.is_empty());
 }

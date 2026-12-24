@@ -4,7 +4,8 @@ use image::{GrayImage, ImageFormat, Luma};
 use qrcode::{Color, QrCode};
 
 use super::{
-    MAX_IMAGE_SIDE, QrEcc, QrError, SCAN_SIDE, decode_qr_image, decode_qr_luma, qr_svg, scan_size,
+    MAX_DECODED_BYTES, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE, MAX_SCAN_PIXELS, QrEcc, QrError,
+    SCAN_SIDE, decode_qr_image, decode_qr_luma, fits, full_scan_size, qr_svg, scan_size,
 };
 
 const LINK: &str =
@@ -131,7 +132,7 @@ fn a_google_export_survives_being_drawn_and_scanned() {
     use keep_passcode::{CodeSpec, SecretKey};
 
     use crate::migration::{
-        BATCH_BUDGET_BYTES, ExportItem, MigrationCollector, decode_migration_link, encode_migration,
+        BATCH_BUDGET_BYTES, ExportItem, decode_migration_link, encode_migration,
     };
     let secrets: Vec<SecretKey> = (1..=25u8)
         .map(|b| SecretKey::from_bytes(vec![b; 20]).unwrap())
@@ -150,17 +151,24 @@ fn a_google_export_survives_being_drawn_and_scanned() {
         .collect();
     let export = encode_migration(&items, BATCH_BUDGET_BYTES).unwrap();
 
-    let mut collector = MigrationCollector::default();
-    for link in export.links.iter().rev() {
-        let scanned = decode_qr_image(&png(&picture(&[link], 3))).unwrap();
-        collector = collector
-            .with(decode_migration_link(&scanned[0]).unwrap())
-            .0;
-    }
+    let mut batches: Vec<_> = export
+        .links
+        .iter()
+        .rev()
+        .map(|link| {
+            let scanned = decode_qr_image(&png(&picture(&[link], 3))).unwrap();
+            decode_migration_link(&scanned[0]).unwrap()
+        })
+        .collect();
+    batches.sort_by_key(|batch| batch.batch_index);
 
-    let status = &collector.groups()[0];
-    assert!(status.complete, "{status:?}");
-    let back = collector.take(status.batch_id).unwrap();
+    assert!(batches.len() > 1);
+    assert!(
+        batches
+            .iter()
+            .all(|b| b.batch_size as usize == batches.len())
+    );
+    let back: Vec<_> = batches.iter().flat_map(|b| &b.items).collect();
     assert_eq!(back.len(), 25);
     assert_eq!(back[24].account, "alex25@example.com");
 }
@@ -220,4 +228,88 @@ fn every_code_of_a_large_screenshot_is_read() {
 
     let found: Vec<&str> = found.iter().map(|t| t.as_str()).collect();
     assert_eq!(found, texts);
+}
+
+#[test]
+fn only_pictures_whose_pixels_fit_in_memory_are_decoded() {
+    let side = u32::try_from(MAX_IMAGE_PIXELS.isqrt()).unwrap();
+    let rgba8 = |w: u32, h: u32| u64::from(w) * u64::from(h) * 4;
+    let rgba16 = |w: u32, h: u32| u64::from(w) * u64::from(h) * 8;
+
+    assert!(fits(side, side, rgba8(side, side)), "a 40-megapixel photo");
+    assert!(
+        fits(7680, 2160, rgba8(7680, 2160)),
+        "two 4K screens side by side"
+    );
+    assert!(
+        !fits(side + 1, side + 1, rgba8(side + 1, side + 1)),
+        "too many pixels"
+    );
+    assert!(
+        !fits(MAX_IMAGE_SIDE + 1, 1, rgba8(MAX_IMAGE_SIDE + 1, 1)),
+        "too wide"
+    );
+    assert!(
+        fits(4000, 4000, rgba16(4000, 4000)),
+        "16 megapixels of 16-bit RGBA"
+    );
+    assert!(
+        !fits(5000, 5000, rgba16(5000, 5000)),
+        "25 megapixels of 16-bit RGBA"
+    );
+    assert_eq!(MAX_DECODED_BYTES, rgba8(1, 1) * MAX_IMAGE_PIXELS);
+}
+
+#[test]
+fn a_picture_with_16_bit_samples_is_read() {
+    let gray = picture(&[LINK], 4);
+    let deep = image::ImageBuffer::from_fn(gray.width(), gray.height(), |x, y| {
+        image::Luma([u16::from(gray.get_pixel(x, y)[0]) * 257])
+    });
+    let mut bytes = Vec::new();
+    image::DynamicImage::ImageLuma16(deep)
+        .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+        .unwrap();
+
+    let found = decode_qr_image(&bytes).unwrap();
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(*found[0], LINK);
+}
+
+#[test]
+fn the_decoders_own_limits_report_a_picture_as_too_large() {
+    let limits = image::error::LimitError::from_kind(image::error::LimitErrorKind::DimensionError);
+
+    assert_eq!(
+        super::image_error(&image::ImageError::Limits(limits)),
+        QrError::TooLarge
+    );
+}
+
+#[test]
+fn a_picture_larger_than_the_detector_takes_is_searched_reduced() {
+    assert_eq!(full_scan_size(4000, 4000), None);
+    let (w, h) = full_scan_size(8000, 5000).unwrap();
+    assert!(u64::from(w) * u64::from(h) <= MAX_SCAN_PIXELS + u64::from(w + h));
+    assert_eq!((w * 5) / 8, h);
+}
+
+/// Found by fuzzing: a PNG whose palette has a partial entry made the PNG decoder panic, aborting the app.
+#[test]
+fn a_png_with_a_broken_palette_is_not_an_image() {
+    let mut bytes = png(&picture(&[LINK], 2));
+    // Insert a one-byte PLTE chunk after the 33-byte signature and header.
+    let chunk = [0, 0, 0, 1, b'P', b'L', b'T', b'E', 0, 0, 0, 0, 0];
+    bytes.splice(33..33, chunk);
+
+    assert_eq!(decode_qr_image(&bytes).err(), Some(QrError::NotAnImage));
+}
+
+#[test]
+fn a_damaged_picture_is_not_an_image() {
+    let mut bytes = png(&picture(&[LINK], 2));
+    bytes.truncate(bytes.len() / 2);
+
+    assert_eq!(decode_qr_image(&bytes).err(), Some(QrError::NotAnImage));
 }

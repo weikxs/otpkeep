@@ -65,6 +65,9 @@ pub enum EditError {
     /// Only HOTP entries have a counter to step.
     #[error("only counter-based entries have a next code")]
     NotHotp,
+    /// The HOTP counter is at its largest value; another step would repeat a code already used.
+    #[error("the counter cannot go any higher")]
+    CounterExhausted,
 }
 
 /// A new entry as entered by the user or read from an import.

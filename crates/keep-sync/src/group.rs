@@ -3,7 +3,9 @@
 use keep_vault::{DeviceId, Hlc, MemberEvent, MemberKind, Platform, SyncGroup, VaultDoc};
 
 use crate::identity::{DeviceIdentity, IdentityError, NewDevice, device_tag, verify_dx_cert};
-use crate::membership::{membership, sign_event};
+use crate::membership::{
+    bound_group_id, event_id, has_room, membership, root_marker, sign_causal, sign_next,
+};
 
 /// Why a group step was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -35,6 +37,13 @@ pub enum GroupError {
     /// The LAN name breaks the rules (1–32 characters, no surrounding spaces or control characters).
     #[error("the name must have 1 to 32 characters")]
     BadName,
+    /// The group was made by an earlier version, whose membership events cannot be trusted, or could not keep
+    /// all its membership events; the devices must leave it and pair again (`REPAIR_NEEDED`).
+    #[error("the sync group needs a new pairing; leave it and pair the devices again")]
+    OldFormat,
+    /// The signed event does not take effect (for example the group could not keep it).
+    #[error("the change could not be recorded in the sync group")]
+    CannotRecord,
 }
 
 impl From<IdentityError> for GroupError {
@@ -43,7 +52,8 @@ impl From<IdentityError> for GroupError {
     }
 }
 
-/// Creates a group with this device as its first member, named `lan_name`. Entries stay as they are.
+/// Creates a group with this device as its first member, named `lan_name`. Entries stay as they are. The
+/// group id is bound to this device's key, and the group's root is this device joining itself.
 ///
 /// # Errors
 ///
@@ -57,18 +67,18 @@ pub fn found_group(
     if doc.group.is_some() {
         return Err(GroupError::AlreadyInGroup);
     }
-    let mut group_id = [0u8; 16];
     let mut tag_key = [0u8; 32];
-    getrandom::fill(&mut group_id).map_err(|_| GroupError::Random)?;
     getrandom::fill(&mut tag_key).map_err(|_| GroupError::Random)?;
-    let identity = NewDevice::generate()?.into_identity(&group_id);
+    let new = NewDevice::generate()?;
+    let group_id = bound_group_id(new.device_id(), &tag_key);
+    let identity = new.into_identity(&group_id);
     let me = identity.device_id();
     let mut grouped = VaultDoc {
         device_tag: device_tag(me),
         device: Some(identity.secrets()),
         ..doc.clone()
     };
-    let join = sign_event(
+    let root = sign_causal(
         &identity,
         &group_id,
         MemberKind::Join {
@@ -78,16 +88,39 @@ pub fn found_group(
             platform,
         },
         tick(&mut grouped, now_ms),
+        &[root_marker(&group_id)],
     );
-    let rename = rename_event(&identity, &group_id, lan_name, tick(&mut grouped, now_ms));
-    grouped.group = Some(SyncGroup {
+    let mut group = SyncGroup {
         group_id,
         tag_key,
-        events: vec![join, rename],
+        anchor: Some(event_id(&group_id, &root)),
+        needs_repair: false,
+        events: vec![root],
         presence: std::collections::BTreeMap::new(),
         extra: keep_vault::Extra::new(),
-    });
+    };
+    let rename = rename_event(&identity, &group, lan_name, tick(&mut grouped, now_ms));
+    group.events.push(rename);
+    grouped.group = Some(group);
     Ok(grouped)
+}
+
+/// The group, which must be in the causal format.
+pub(crate) fn causal_group(doc: &VaultDoc) -> Result<&SyncGroup, GroupError> {
+    let group = doc.group.as_ref().ok_or(GroupError::NotInGroup)?;
+    if group.anchor.is_none() || group.needs_repair {
+        return Err(GroupError::OldFormat);
+    }
+    Ok(group)
+}
+
+/// Whether this device's group must be paired again: it was made by an earlier version, or could not keep
+/// all its membership events. Such a group neither syncs nor changes.
+#[must_use]
+pub fn needs_repair(doc: &VaultDoc) -> bool {
+    doc.group
+        .as_ref()
+        .is_some_and(|g| g.anchor.is_none() || g.needs_repair)
 }
 
 /// This device's identity in its group.
@@ -115,7 +148,7 @@ pub fn admit(
     platform: Platform,
     now_ms: u64,
 ) -> Result<VaultDoc, GroupError> {
-    let group = doc.group.as_ref().ok_or(GroupError::NotInGroup)?;
+    let group = causal_group(doc)?;
     let members = membership(group);
     if members.is_removed(device) {
         return Err(GroupError::Removed);
@@ -123,7 +156,7 @@ pub fn admit(
     if members.is_member(device) {
         return Err(GroupError::AlreadyMember);
     }
-    if members.is_full() {
+    if members.is_full() || !has_room(group) {
         return Err(GroupError::Full);
     }
     if !verify_dx_cert(device, &group.group_id, &handshake_key, dx_cert) {
@@ -131,9 +164,9 @@ pub fn admit(
     }
     let identity = identity_of(doc)?;
     let mut admitted = doc.clone();
-    let join = sign_event(
+    let join = sign_next(
+        group,
         &identity,
-        &group.group_id,
         MemberKind::Join {
             device,
             dx_public: handshake_key,
@@ -144,6 +177,9 @@ pub fn admit(
     );
     if let Some(group) = admitted.group.as_mut() {
         group.events.push(join);
+        if !membership(group).is_member(device) {
+            return Err(GroupError::CannotRecord);
+        }
     }
     Ok(admitted)
 }
@@ -174,12 +210,7 @@ pub fn join_group(
         joined.entries.clear();
         joined.tombstones.clear();
     }
-    let rename = rename_event(
-        identity,
-        &group.group_id,
-        lan_name,
-        tick(&mut joined, now_ms),
-    );
+    let rename = rename_event(identity, group, lan_name, tick(&mut joined, now_ms));
     let mut events = group.events.clone();
     events.push(rename);
     joined.group = Some(SyncGroup {
@@ -189,15 +220,16 @@ pub fn join_group(
     Ok(joined)
 }
 
+/// Signs this device's new name as its next event in `group`.
 pub(crate) fn rename_event(
     identity: &DeviceIdentity,
-    group_id: &[u8; 16],
+    group: &SyncGroup,
     lan_name: &str,
     stamp: Hlc,
 ) -> MemberEvent {
-    sign_event(
+    sign_next(
+        group,
         identity,
-        group_id,
         MemberKind::Rename {
             device: identity.device_id(),
             lan_name: lan_name.to_owned(),

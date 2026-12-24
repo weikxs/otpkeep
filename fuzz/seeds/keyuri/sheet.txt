@@ -1,0 +1,7 @@
+# Example Cloud
+# note: recovery codes in the drawer
+otpauth://totp/Example%20Cloud:alex@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Example%20Cloud
+
+otpauth://hotp/Demo%20Git:demo-user?secret=GEZDGNBVGY3TQOJQ&counter=3&digits=8&algorithm=SHA256
+
+not a link

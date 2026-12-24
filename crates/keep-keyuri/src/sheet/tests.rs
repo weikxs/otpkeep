@@ -181,3 +181,29 @@ fn explains_a_bare_secret_line() {
         ]
     );
 }
+
+#[test]
+fn the_sheet_buffer_is_sized_up_front() {
+    let account = uri("Example Cloud", "alex@example.com");
+    let note = "\\\n\\\n".repeat(50);
+    let entries = [
+        SheetEntry {
+            title: "  Example   Cloud  ",
+            note: &note,
+            uri: &account,
+        },
+        SheetEntry {
+            title: "",
+            note: "",
+            uri: &account,
+        },
+    ];
+    let capacity: usize = entries
+        .iter()
+        .map(|e| super::entry_capacity(e, &crate::write_key_uri(e.uri)))
+        .sum();
+
+    let text = write_sheet(&entries);
+
+    assert!(text.len() <= capacity, "{} > {capacity}", text.len());
+}

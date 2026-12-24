@@ -53,7 +53,8 @@ fn quick() -> KdfParams {
 fn reads_a_pasted_link() {
     let source = read_text(&format!(
         "otpauth://totp/Demo:alex?secret={DEMO}&issuer=Demo"
-    ));
+    ))
+    .unwrap();
 
     assert_eq!(source.candidates.len(), 1);
     assert_eq!(source.candidates[0].issuer, "Demo");
@@ -64,7 +65,8 @@ fn reads_a_pasted_link() {
 fn reads_several_lines_and_names_each_line_it_skips() {
     let source = read_text(&format!(
         "# Work\notpauth://totp/A?secret={DEMO}\nhello\nphonefactor://activate_account?code=1\n{DEMO}\n"
-    ));
+    ))
+    .unwrap();
 
     assert_eq!(source.candidates.len(), 1);
     assert_eq!(source.candidates[0].title, "Work");
@@ -95,7 +97,7 @@ fn reads_a_google_transfer_code_even_with_words_around_it() {
     }];
     let export = encode_migration(&items, BATCH_BUDGET_BYTES).unwrap();
 
-    let source = read_text(&format!("导出码：{} 请保存", export.links[0].as_str()));
+    let source = read_text(&format!("导出码：{} 请保存", export.links[0].as_str())).unwrap();
 
     assert_eq!(source.candidates.len(), 1);
     assert_eq!(source.candidates[0].account, "alex");
@@ -103,7 +105,7 @@ fn reads_a_google_transfer_code_even_with_words_around_it() {
 
 #[test]
 fn names_a_broken_transfer_code() {
-    let source = read_text("otpauth-migration://offline?data=%%%");
+    let source = read_text("otpauth-migration://offline?data=%%%").unwrap();
 
     assert_eq!(source.skipped.len(), 1);
     assert_eq!(source.skipped[0].place, Place::Line(1));
@@ -166,7 +168,7 @@ fn refuses_what_it_does_not_know() {
 
 #[test]
 fn an_empty_text_gives_nothing() {
-    let source = read_text("  \n\n");
+    let source = read_text("  \n\n").unwrap();
 
     assert!(source.candidates.is_empty());
     assert!(source.skipped.is_empty());

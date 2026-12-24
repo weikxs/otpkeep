@@ -4,8 +4,7 @@ use keep_vault::{MemberKind, VaultDoc};
 
 use super::{SyncStop, sync_data};
 use crate::digest::state_digest;
-use crate::membership::sign_event;
-use crate::testing::{DAY_MS, GROUP, MINUTE_MS, add, entry, founded, identity, member_doc};
+use crate::testing::{DAY_MS, MINUTE_MS, add, entry, founded, identity, member_doc, signed_next};
 
 fn pair() -> (VaultDoc, VaultDoc) {
     let events = founded(1, &[2, 3]);
@@ -76,17 +75,13 @@ fn names_and_notes_overwritten_on_each_side_are_reported_for_its_history() {
 #[test]
 fn a_removed_device_cannot_sync_with_anyone_who_knows() {
     let (a, b) = pair();
-    let removal = sign_event(
-        &identity(1),
-        &GROUP,
+    let removal = signed_next(
+        &a,
+        1,
         MemberKind::Remove {
             device: identity(2).device_id(),
         },
-        keep_vault::Hlc {
-            wall_ms: 10,
-            logical: 0,
-            device: a.device_tag,
-        },
+        10,
     );
     let mut a = a;
     a.group.as_mut().unwrap().events.push(removal);
@@ -149,37 +144,25 @@ fn a_peer_clock_far_ahead_stops_the_session_without_changes() {
 
 #[test]
 fn when_a_session_stops_over_a_removal_both_sides_keep_the_membership_events() {
-    let (a, b) = pair();
-    let removal = sign_event(
-        &identity(2),
-        &GROUP,
+    let (a, mut b) = pair();
+    let removal = signed_next(
+        &b,
+        2,
         MemberKind::Remove {
             device: identity(3).device_id(),
         },
-        keep_vault::Hlc {
-            wall_ms: 10,
-            logical: 0,
-            device: b.device_tag,
-        },
+        10,
     );
-    let self_removal = sign_event(
-        &identity(2),
-        &GROUP,
+    b.group.as_mut().unwrap().events.push(removal);
+    let self_removal = signed_next(
+        &b,
+        2,
         MemberKind::Remove {
             device: identity(2).device_id(),
         },
-        keep_vault::Hlc {
-            wall_ms: 11,
-            logical: 0,
-            device: b.device_tag,
-        },
+        11,
     );
-    let mut b = b;
-    b.group
-        .as_mut()
-        .unwrap()
-        .events
-        .extend([removal, self_removal]);
+    b.group.as_mut().unwrap().events.push(self_removal);
     let (a, _) = add(&a, "Untouched", 1, MINUTE_MS);
     let (a_id, b_id) = ids();
 

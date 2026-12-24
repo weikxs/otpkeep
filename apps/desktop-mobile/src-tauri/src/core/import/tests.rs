@@ -341,3 +341,15 @@ fn a_typed_secret_is_never_shown_by_debug() {
     assert!(!shown.contains("JBSWY3DPEHPK3PXP"), "{shown}");
     assert!(shown.contains("alex"));
 }
+
+#[test]
+fn text_too_long_to_import_at_once_is_refused_with_its_reason() {
+    let dir = temp_dir();
+    let mut app = fresh(dir.path());
+    let text = "#".repeat(keep_transfer::source::MAX_TEXT_BYTES + 1);
+
+    assert_eq!(
+        app.stage_text(&text),
+        Err(CoreError::Invalid("TEXT_TOO_LONG"))
+    );
+}

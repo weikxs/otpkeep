@@ -28,7 +28,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -47,7 +47,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
       - run: rustup target add aarch64-apple-ios-sim
       - name: Build
@@ -61,9 +61,9 @@ jobs:
     env:
       NDK_VERSION: 28.2.13676358
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
@@ -81,7 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
       - name: Build release bundles
         working-directory: ${{ env.UI_DIR }}
@@ -101,9 +101,10 @@ jobs:
   fuzz:
     name: fuzz (10 minutes per target)
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    # 13 targets of 10 minutes each, plus building them.
+    timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Find fuzz targets
         id: targets
         run: |
@@ -113,17 +114,25 @@ jobs:
       - name: System libraries the fuzzed crates link
         if: steps.targets.outputs.list != ''
         run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
         if: steps.targets.outputs.list != ''
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         if: steps.targets.outputs.list != ''
         with:
           tool: cargo-fuzz
       - name: Fuzz
         if: steps.targets.outputs.list != ''
+        # Each target starts from its seed inputs in fuzz/seeds/<target> when there are any. An input that takes
+        # more than 10 seconds counts as a hang; inputs up to 1 MiB let pictures and files grow.
         run: |
           for target in ${{ steps.targets.outputs.list }}; do
-            cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=600
+            corpus="$PWD/fuzz/corpus/$target"
+            mkdir -p "$corpus"
+            seeds=""
+            if [ -d "fuzz/seeds/$target" ]; then seeds="$PWD/fuzz/seeds/$target"; fi
+            # shellcheck disable=SC2086 # $seeds is empty or one path; runner paths have no spaces
+            cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$target" "$corpus" $seeds -- \
+              -max_total_time=600 -timeout=10 -max_len=1048576
           done
       - name: No targets yet
         if: steps.targets.outputs.list == ''

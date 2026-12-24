@@ -1,6 +1,6 @@
 //! Turning what each source reads into import candidates.
 
-use keep_keyuri::{ParsedKeyUri, SheetRead};
+use keep_keyuri::SheetRead;
 
 use super::{Candidate, Origin};
 use crate::migration::MigrationBatch;
@@ -51,9 +51,11 @@ pub fn from_migration(codes: &[MigrationBatch]) -> Vec<Candidate> {
         .collect()
 }
 
-/// The candidate from one pasted or scanned `otpauth://` link.
+/// The candidate from one pasted or scanned `otpauth://` link. Pasted and scanned text goes through
+/// [`crate::source::read_text`]; this is kept for tests that build one candidate.
+#[cfg(test)]
 #[must_use]
-pub fn from_link(parsed: &ParsedKeyUri) -> Candidate {
+pub(crate) fn from_link(parsed: &keep_keyuri::ParsedKeyUri) -> Candidate {
     Candidate {
         title: String::new(),
         issuer: parsed.uri.issuer.clone(),

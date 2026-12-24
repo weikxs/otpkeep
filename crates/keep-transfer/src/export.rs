@@ -12,7 +12,7 @@ use crate::migration::{
 
 /// The link fields of an entry.
 #[must_use]
-pub fn key_uri_of(entry: &Entry) -> KeyUri {
+pub(crate) fn key_uri_of(entry: &Entry) -> KeyUri {
     let key = &entry.key.value;
     KeyUri {
         secret: key.secret.clone(),

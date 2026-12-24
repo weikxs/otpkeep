@@ -327,6 +327,25 @@ fn next_hotp_steps_the_counter_of_the_same_key() {
 }
 
 #[test]
+fn next_hotp_refuses_to_step_past_the_largest_counter() {
+    let at_the_end = NewEntry {
+        spec: hotp(),
+        counter: u64::MAX - 1,
+        ..new_entry("h", 1)
+    };
+    let (doc, id) = add_entry(&empty(), at_the_end, 1).unwrap();
+    let (doc, counter) = next_hotp(&doc, id, 2).unwrap();
+    assert_eq!(counter, u64::MAX);
+
+    // Saturating would hand out the same code on every later step; it must stop instead.
+    assert_eq!(
+        next_hotp(&doc, id, 3).err(),
+        Some(EditError::CounterExhausted)
+    );
+    assert_eq!(entry(&doc, id).key.value.counter, u64::MAX);
+}
+
+#[test]
 fn replacing_a_key_keeps_the_old_one_as_a_copy_in_the_trash() {
     let (doc, id) = add(&empty(), "a", 1, 1);
     let doc = edit_entry(&doc, id, Change::Note("keep me".into()), 2).unwrap();
@@ -445,6 +464,8 @@ fn grouped(doc: VaultDoc) -> VaultDoc {
             tag_key: [2; 32],
             events: vec![],
             presence: std::collections::BTreeMap::new(),
+            anchor: None,
+            needs_repair: false,
             extra: Extra::new(),
         }),
         ..doc

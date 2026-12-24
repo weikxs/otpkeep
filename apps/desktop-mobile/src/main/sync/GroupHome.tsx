@@ -95,6 +95,11 @@ export function GroupHome({ group, api, text, now, onJoin, onChanged }: GroupHom
           )}
         </div>
       )}
+      {group.needsRepair && (
+        <p class="preview-note" role="alert">
+          {codeText("REPAIR_NEEDED")}
+        </p>
+      )}
       <div class="sync-actions three">
         <button type="button" class="choice" onClick={() => void run(() => api.openSyncWindow())}>
           <span class="choice-title">{text.waitSync}</span>

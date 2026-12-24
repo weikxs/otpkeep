@@ -185,3 +185,13 @@ fn a_typed_secret_is_read_from_the_window() {
             .unwrap();
     assert!(kept.secret.is_empty(), "no secret keeps the current one");
 }
+
+#[test]
+fn a_typed_secret_longer_than_allowed_is_named_as_too_long() {
+    let typed = keep_passcode::base32::encode(&[7; keep_passcode::MAX_SECRET_BYTES + 1]);
+
+    assert_eq!(
+        super::read_typed_secret(&typed).err(),
+        Some(CoreError::Invalid("SECRET_TOO_LONG"))
+    );
+}

@@ -220,7 +220,7 @@ fn two_devices_pair_and_then_sync_from_the_command_line() {
     assert_eq!(opened.code, EXIT_OK, "{}{}", opened.out, opened.err);
     assert_eq!(joined.code, EXIT_OK, "{}{}", joined.out, joined.err);
     assert!(
-        joined.out.contains("Synced with Study Mac"),
+        joined.out.contains("\"Study Mac\" (") && !joined.out.contains("not confirmed"),
         "{}",
         joined.out
     );
@@ -370,4 +370,53 @@ fn a_removed_device_leaves_the_device_list() {
     assert_eq!(removed.code, EXIT_OK, "{}", removed.err);
     let after = super::cli(Some(mac.dir.path()), &mac.keystore, &["devices"], "");
     assert!(!after.out.contains("Lost phone"), "{}", after.out);
+}
+
+#[test]
+fn with_invite_dash_the_invite_is_pasted_at_the_terminal_not_passed_as_an_argument() {
+    let phone = Device::new(false);
+    let asked = Mutex::new(0);
+    let answer = |prompt: Prompt| match prompt {
+        Prompt::Invite => {
+            *asked.lock().unwrap() += 1;
+            Some("  not an invite \n".to_owned())
+        }
+        _ => None,
+    };
+
+    let result = phone.run(
+        &WindowDirectory::default(),
+        &["pair", "join", "--invite", "-", "--json"],
+        &answer,
+        &Shared::default(),
+    );
+
+    assert_eq!(
+        *asked.lock().unwrap(),
+        1,
+        "the invite is asked for, without echo"
+    );
+    assert_ne!(result.code, EXIT_OK);
+    assert!(result.out.contains("INVALID_INVITE"), "{}", result.out);
+    assert!(!result.out.contains("Warning"), "{}", result.out);
+}
+
+#[test]
+fn an_invite_given_on_the_command_line_still_works_but_is_warned_about() {
+    let phone = Device::new(false);
+
+    let result = phone.run(
+        &WindowDirectory::default(),
+        &["pair", "join", "--invite", "not an invite"],
+        &yes,
+        &Shared::default(),
+    );
+
+    assert_ne!(result.code, EXIT_OK);
+    assert!(
+        result.out.contains("Warning") && result.out.contains("--invite -"),
+        "{}",
+        result.out
+    );
+    assert!(!result.err.is_empty(), "the invite was read and refused");
 }

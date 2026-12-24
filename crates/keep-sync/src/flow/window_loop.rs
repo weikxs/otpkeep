@@ -1,5 +1,7 @@
 //! The opener's window loop, shared by pairing and sync: one connection at a time in its own task, `BUSY` for
-//! the rest, the window's timers, and no more listening or announcing once a code is verified.
+//! the rest, the window's timers, and no more listening or announcing once a code is verified. The loop owns
+//! every task it starts (the connection, connections finishing their last message, `BUSY` replies): dropping it
+//! (the window was closed) stops them all, so nothing holding the window's code or keys outlives it.
 
 use std::time::Duration;
 
@@ -31,7 +33,24 @@ pub(crate) enum Progress<O> {
     Finished(O),
 }
 
-type Current<O> = Option<(ConnectionId, JoinHandle<()>, mpsc::Receiver<Progress<O>>)>;
+/// The connection's task, stopped when this is dropped: a closed window leaves nothing running.
+struct Serving(Option<JoinHandle<()>>);
+
+impl Serving {
+    fn is_finished(&self) -> bool {
+        self.0.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
+}
+
+type Current<O> = Option<(ConnectionId, Serving, mpsc::Receiver<Progress<O>>)>;
 
 /// Runs a window until a session finishes (`Ok`) or the window closes (`Err`).
 pub(crate) async fn run_window<O: Send + 'static, A>(
@@ -48,6 +67,9 @@ pub(crate) async fn run_window<O: Send + 'static, A>(
     let mut acceptor = Some(acceptor);
     let mut announcing = Some(announcing);
     let mut current: Current<O> = None;
+    // Tasks that no longer hold the window but may still be ending their connection: a final error message
+    // (bounded by `LINGER`) or a `BUSY` reply (bounded by `BUSY_REPLY`).
+    let mut lingering: Vec<Serving> = Vec::new();
     let mut ticker = interval(TICK);
     loop {
         tokio::select! {
@@ -68,13 +90,13 @@ pub(crate) async fn run_window<O: Send + 'static, A>(
                         announcing = None;
                     }
                     Progress::CodeFailed => {
-                        current = None;
+                        release(&mut current, &mut lingering);
                         if let Some(reason) = state.code_failed(id, now()) {
                             return Err(reason);
                         }
                     }
                     Progress::Dropped => {
-                        current = None;
+                        release(&mut current, &mut lingering);
                         state.dropped(id, now());
                     }
                     Progress::Agreed => state.person_agreed(now()),
@@ -86,12 +108,12 @@ pub(crate) async fn run_window<O: Send + 'static, A>(
                 }
             }
             _ = ticker.tick() => {
+                lingering.retain(|task| !task.is_finished());
                 if let Some(reason) = state.tick(now()) {
-                    abort(&mut current);
                     return Err(reason);
                 }
                 if state.status() == WindowStatus::Waiting && current.is_some() {
-                    abort(&mut current);
+                    current = None;
                 }
             }
             incoming = next_incoming(&mut acceptor) => {
@@ -99,15 +121,14 @@ pub(crate) async fn run_window<O: Send + 'static, A>(
                 match state.accept(now()) {
                     Accept::Handle(id) => {
                         let (progress, reports) = mpsc::channel(8);
-                        current = Some((id, serve(link, progress), reports));
+                        current = Some((id, Serving(Some(serve(link, progress))), reports));
                     }
                     Accept::Busy => {
-                        tokio::spawn(async move {
+                        lingering.push(Serving(Some(tokio::spawn(async move {
                             let _ = timeout(BUSY_REPLY, refuse_busy(link)).await;
-                        });
+                        }))));
                     }
                     Accept::Closed => {
-                        abort(&mut current);
                         return Err(match state.status() {
                             WindowStatus::Closed(reason) => reason,
                             _ => CloseReason::Cancelled,
@@ -119,9 +140,11 @@ pub(crate) async fn run_window<O: Send + 'static, A>(
     }
 }
 
-fn abort<O>(current: &mut Current<O>) {
-    if let Some((_, handle, _)) = current.take() {
-        handle.abort();
+/// Frees the window from a connection that ended before its code was verified. Its task may finish its final
+/// message (bounded by `LINGER`), but the loop keeps it, so a closed window stops it too.
+fn release<O>(current: &mut Current<O>, lingering: &mut Vec<Serving>) {
+    if let Some((_, serving, _)) = current.take() {
+        lingering.push(serving);
     }
 }
 

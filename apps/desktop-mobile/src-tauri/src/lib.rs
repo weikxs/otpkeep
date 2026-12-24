@@ -86,7 +86,7 @@ pub fn try_run() -> Result<(), tauri::Error> {
 
 /// The app lives in the menu bar: closing its last window (windows are closed when unused) does not end it;
 /// only Quit, which asks with an exit code, does. A code waiting to be cleared from the clipboard is cleared when
-/// the app quits, not left behind.
+/// the app quits, not left behind, and an open pairing or sync window is closed.
 #[cfg(desktop)]
 #[allow(
     clippy::needless_pass_by_value,
@@ -99,6 +99,10 @@ fn on_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         tauri::RunEvent::Exit => {
             if let Some(core) = app.try_state::<commands::AppCore>() {
                 core.clipboard().clear_now();
+            }
+            // An open pairing or sync window stops listening and announcing before the app goes.
+            if let Some(syncer) = app.try_state::<sync::Syncer>() {
+                syncer.close();
             }
             #[cfg(target_os = "macos")]
             native_unlock::stop(app);
@@ -128,19 +132,19 @@ fn builder(instance: instance::Instance) -> tauri::Builder<tauri::Wry> {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use keep_platform::{Keystore, MemoryKeystore, SystemKeystore, data_dir};
+    use keep_platform::{
+        Keystore, MemoryKeystore, SystemKeystore, data_dir, memory_keystore_requested,
+    };
     use keep_vault::service::system_now_ms;
     use keep_vault::store::VaultPaths;
 
-    /// Set to `memory` to use an empty in-memory keystore instead of the system one (for tests).
-    const KEYSTORE_OVERRIDE: &str = "OTPKEEP_KEYSTORE";
     /// How long to wait for another OTPKeep process to release the data.
     const LOCK_WAIT: Duration = Duration::from_secs(2);
 
     // First, so that what happens while the data opens is kept too.
     let log = log::Log::install();
-    let keystore: Box<dyn Keystore> = if std::env::var(KEYSTORE_OVERRIDE).as_deref() == Ok("memory")
-    {
+    // OTPKEEP_KEYSTORE=memory, for tests; honoured only by debug builds (keep_platform::TEST_SWITCHES).
+    let keystore: Box<dyn Keystore> = if memory_keystore_requested() {
         Box::new(MemoryKeystore::new())
     } else {
         Box::new(SystemKeystore::new())

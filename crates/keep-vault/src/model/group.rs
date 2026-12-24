@@ -83,6 +83,9 @@ pub struct MemberEvent {
     pub author: DeviceId,
     /// When.
     pub stamp: Hlc,
+    /// The ids of the events its author had seen when signing: its causal parents. Empty for the old
+    /// timestamp-ordered format; a group's first event names the group's root marker instead.
+    pub parents: Vec<[u8; 32]>,
     /// The author's Ed25519 signature (design/06-sync.md §1.2).
     pub signature: [u8; 64],
 }
@@ -98,6 +101,11 @@ pub struct SyncGroup {
     pub events: Vec<MemberEvent>,
     /// When each device last finished a sync; merged by keeping the later time. Not signed.
     pub presence: BTreeMap<DeviceId, Hlc>,
+    /// The id of the group's root event, which every event must descend from. `None` for a group still in
+    /// the old timestamp-ordered format.
+    pub anchor: Option<[u8; 32]>,
+    /// The group's membership events could not all be kept, so it no longer syncs; its devices pair again.
+    pub needs_repair: bool,
     /// Fields from newer versions.
     pub extra: Extra,
 }

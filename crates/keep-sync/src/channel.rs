@@ -10,8 +10,10 @@ pub mod hello;
 pub mod message;
 pub mod noise;
 
-/// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// The protocol version this build speaks. Version 2 carries membership events in the causal format and
+/// settles the group's root in two rounds; a device speaking only version 1 is told to update
+/// (`VERSION_MISMATCH`).
+pub const PROTOCOL_VERSION: u32 = 2;
 /// `SYNC_MAX_MESSAGE`: the largest message (design/10-reference.md §2).
 pub const MAX_MESSAGE: usize = 1024 * 1024;
 /// `SYNC_MAX_SESSION`: the most data one session may receive.

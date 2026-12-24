@@ -1,14 +1,14 @@
 //! The edits a person makes on one device.
 
 use keep_passcode::{CodeKind, CodeSpec, Digest, SecretKey};
-use keep_sync::membership::sign_event;
+use keep_sync::membership::sign_next;
 use keep_vault::edit::{
     Change, NewEntry, Placement, add_entry_with_id, edit_entry, move_entry, move_to_trash,
     next_hotp, purge, purge_expired_trash, replace_key, restore,
 };
 use keep_vault::{EntryId, Hlc, MemberKind, VaultDoc};
 
-use super::{GROUP, Rng, World, group};
+use super::{Rng, World, group};
 
 /// Percentage of new entries that reuse a key already seen, to make duplicates.
 const REUSE_KEY_PERCENT: u64 = 15;
@@ -144,7 +144,7 @@ fn membership_change(world: &World, index: usize, rng: &mut Rng, now: u64) -> Va
         logical: device.doc.clock.logical.saturating_add(1),
         device: device.doc.device_tag,
     };
-    let event = sign_event(&device.identity, &GROUP, kind, stamp);
+    let event = sign_next(group(&device.doc), &device.identity, kind, stamp);
     let mut doc = device.doc.clone();
     let mut grouped = group(&doc).clone();
     grouped.events.push(event);

@@ -1,0 +1,7 @@
+v=1
+w=pair
+n=Demo-Mac
+f=AB12
+x=120
+r=AAAQEAYEAUDAOCAJBIFQYDIOB4
+p=129

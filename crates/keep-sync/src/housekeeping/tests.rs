@@ -3,9 +3,12 @@ use std::collections::BTreeSet;
 use keep_vault::edit::{NewEntry, add_entry, move_to_trash, purge};
 use keep_vault::{EntryId, VaultDoc};
 
-use super::{TOMBSTONE_GRACE_MS, dedupe, prune_tombstones};
+use super::{TOMBSTONE_GRACE_MS, dedupe, prune_settled_tombstones, prune_tombstones};
 use crate::merge::merge;
-use crate::testing::{DAY_MS, MINUTE_MS, add, device_doc, device_id, entry, new_entry, on_device};
+use crate::testing::{
+    DAY_MS, MINUTE_MS, add, device_doc, device_id, entry, founded, identity, member_doc, new_entry,
+    on_device,
+};
 
 /// The same account added separately on two devices, then merged.
 fn added_twice() -> (VaultDoc, EntryId, EntryId) {
@@ -114,4 +117,47 @@ fn a_tombstone_is_cleared_once_every_required_device_holds_it_and_the_grace_peri
         0,
         "devices no longer in the group do not count"
     );
+}
+
+/// Device 1 of a group of devices 1 and 2, with one entry deleted at `DAY_MS` and held by `holders`.
+fn grouped_deletion(holders: &[u8]) -> VaultDoc {
+    let (doc, id) = add(&member_doc(1, &founded(1, &[2])), "Old", 1, MINUTE_MS);
+    let mut doc = purge(&doc, id, DAY_MS).unwrap();
+    doc.tombstones[0].acked_by = holders.iter().map(|n| identity(*n).device_id().0).collect();
+    doc
+}
+
+#[test]
+fn after_a_sync_a_tombstone_every_member_holds_is_cleared_once_old_enough() {
+    let late = DAY_MS + TOMBSTONE_GRACE_MS + 1;
+
+    assert!(
+        prune_settled_tombstones(&grouped_deletion(&[1, 2]), late)
+            .tombstones
+            .is_empty()
+    );
+    assert_eq!(
+        prune_settled_tombstones(&grouped_deletion(&[1, 2]), DAY_MS + MINUTE_MS)
+            .tombstones
+            .len(),
+        1,
+        "not before the grace period"
+    );
+    assert_eq!(
+        prune_settled_tombstones(&grouped_deletion(&[1]), late)
+            .tombstones
+            .len(),
+        1,
+        "not while a member may still hold the entry"
+    );
+}
+
+#[test]
+fn outside_a_group_no_tombstone_is_cleared() {
+    let mut doc = grouped_deletion(&[1, 2]);
+    doc.group = None;
+
+    let pruned = prune_settled_tombstones(&doc, DAY_MS + TOMBSTONE_GRACE_MS + 1);
+
+    assert_eq!(pruned, doc);
 }

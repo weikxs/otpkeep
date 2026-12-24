@@ -11,7 +11,7 @@ use super::{
 use crate::master::{MasterError, derive_data_key};
 use crate::model::{DeviceTag, Extra, Hlc, VaultDoc};
 use crate::sealed::{DataKey, FileKind, KdfParams, KeySource, SealedHeader};
-use crate::store::{LockError, VaultLock, VaultPaths, replace_vault};
+use crate::store::{LockError, VaultLock, VaultPaths, damaged_copy, replace_vault};
 
 /// Why a new vault was not created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -131,7 +131,8 @@ pub fn unlock_with_password(
     }
 }
 
-/// Puts `vault.okv.prev` back as the vault. The current file, if any, is kept as `vault.okv.damaged-<time>`.
+/// Puts `vault.okv.prev` back as the vault. The current file, if any, is kept beside it as
+/// `vault.okv.damaged-<time>` for 30 days, then removed when the vault is opened.
 ///
 /// # Errors
 ///
@@ -142,9 +143,7 @@ pub fn restore_previous(paths: &VaultPaths) -> std::io::Result<()> {
         let seconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let mut kept = paths.vault().into_os_string();
-        kept.push(format!(".damaged-{seconds}"));
-        fs::rename(paths.vault(), kept)?;
+        fs::rename(paths.vault(), damaged_copy(&paths.vault(), seconds))?;
     }
     replace_vault(paths, &previous)?;
     tracing::info!("previous vault version restored");
@@ -182,14 +181,7 @@ fn write_new(
         device_tag: DeviceTag(random_array()?),
         extra: Extra::new(),
     };
-    let mut open = OpenVault {
-        paths: paths.clone(),
-        header,
-        key,
-        doc: doc.clone(),
-        read_only: false,
-        _lock: lock,
-    };
+    let mut open = OpenVault::new(paths.clone(), header, key, doc.clone(), false, lock);
     open.save(doc).map_err(|_| CreateError::Io)?;
     Ok(open)
 }
