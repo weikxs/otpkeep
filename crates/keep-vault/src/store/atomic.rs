@@ -8,6 +8,9 @@
 //!
 //! Every step ends in an atomic rename, so whenever the process stops, `vault.okv` exists and is either the old
 //! or the new version, and `vault.okv.prev` is a complete earlier version.
+//!
+//! A save that deletes entries for good uses [`replace_vault_forgetting_previous`] instead: `vault.okv.prev`
+//! then becomes the new version too, so the deleted entries do not stay on disk in the previous copy.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -19,6 +22,8 @@ const TMP_SUFFIX: &str = ".tmp";
 const LOCK: &str = "vault.lock";
 const LOCAL: &str = "local.okv";
 const BACKUPS: &str = "backups";
+/// Marks a damaged file set aside for diagnosis: `vault.okv.damaged-<time>`.
+const DAMAGED_MARK: &str = ".damaged-";
 /// File version of `vault.okv`; newer versions write `vault-v<N>.okv` (design/02-data.md §6).
 const CURRENT_FILE_VERSION: u32 = 1;
 
@@ -125,6 +130,32 @@ pub fn replace_vault(paths: &VaultPaths, bytes: &[u8]) -> io::Result<()> {
     sync_dir(paths.dir())
 }
 
+/// Replaces `vault.okv` with `bytes` and then makes `vault.okv.prev` the same new version, so no earlier
+/// version is left in the data directory. For saves that delete entries for good.
+///
+/// # Errors
+///
+/// Returns the I/O error of replacing `vault.okv`, which is then unchanged. Once the new version is in place
+/// this succeeds: if `vault.okv.prev` cannot be rewritten it is removed instead, and only logged if even that
+/// fails (the next save replaces it anyway).
+pub fn replace_vault_forgetting_previous(paths: &VaultPaths, bytes: &[u8]) -> io::Result<()> {
+    ensure_private_dir(paths.dir())?;
+    write_synced(&paths.tmp(), bytes)?;
+    fs::rename(paths.tmp(), paths.vault())?;
+    sync_dir(paths.dir())?;
+    if let Err(error) = write_private(&paths.prev(), bytes) {
+        tracing::warn!(kind = ?error.kind(), "previous vault version not rewritten; removing it");
+        match fs::remove_file(paths.prev()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(kind = ?error.kind(), "previous vault version not removed")
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Atomically replaces any other private file (for example `local.okv`), without keeping a previous copy.
 ///
 /// # Errors
@@ -183,6 +214,42 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
     let _ = dir;
     Ok(())
+}
+
+/// Where a damaged `file` is set aside: `<file>.damaged-<stamp>` beside it.
+pub(crate) fn damaged_copy(file: &Path, stamp: u64) -> PathBuf {
+    with_suffix(file, &format!("{DAMAGED_MARK}{stamp}"))
+}
+
+/// Removes the damaged copies of `vault.okv` and `local.okv` set aside in the data directory. Returns how many
+/// were removed.
+///
+/// # Errors
+///
+/// Returns the first I/O error; copies already removed stay removed.
+pub(crate) fn remove_damaged_copies(paths: &VaultPaths) -> io::Result<usize> {
+    let prefixes = [
+        format!("{VAULT}{DAMAGED_MARK}"),
+        format!("{LOCAL}{DAMAGED_MARK}"),
+    ];
+    let entries = match fs::read_dir(paths.dir()) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    let mut removed = 0;
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let is_copy = name
+            .to_str()
+            .is_some_and(|n| prefixes.iter().any(|p| n.starts_with(p.as_str())));
+        if is_copy && entry.file_type()?.is_file() {
+            fs::remove_file(entry.path())?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {

@@ -16,7 +16,7 @@ use crate::edit::{self, Change, EditError, NewEntry, Placement};
 use crate::history::{HistoryField, HistoryVersion, LocalDoc, decode_local, encode_local};
 use crate::model::{Entry, EntryId, VaultDoc};
 use crate::open::{OpenVault, SaveError};
-use crate::store::write_private;
+use crate::store::{damaged_copy, write_private};
 
 /// Why a service call failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -75,18 +75,21 @@ impl std::fmt::Debug for VaultService {
 
 impl VaultService {
     /// Wraps an open vault. A damaged `local.okv` is set aside and the history starts empty: history must never
-    /// keep anyone from their codes.
+    /// keep anyone from their codes. Pre-pairing backups past their time are removed (see
+    /// [`VaultService::backup_before_pairing`]).
     pub fn new(open: OpenVault, now_ms: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
         let local = load_local(&open);
         let positions = positions(open.doc());
-        Self {
+        let service = Self {
             open,
             local,
             now_ms: Box::new(now_ms),
             hotp_codes: HashMap::new(),
             positions,
             revision: 0,
-        }
+        };
+        service.tidy_pairing_backups();
+        service
     }
 
     /// Changes whenever the vault does: anything computed from [`VaultService::doc`] is still current while
@@ -318,26 +321,6 @@ impl VaultService {
         Ok(())
     }
 
-    /// Writes the current vault, encrypted with this vault's key, to `backups/` before pairing replaces the
-    /// local entries (design/06-sync.md §4.2). Returns its path.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ServiceError::Save`] when it cannot be written.
-    pub fn backup_before_pairing(&self) -> Result<std::path::PathBuf, ServiceError> {
-        let sealed = self
-            .open
-            .seal_copy()
-            .map_err(|_| ServiceError::Save(SaveError::Seal))?;
-        let path = self
-            .open
-            .paths()
-            .backups()
-            .join(format!("pre-pairing-{}.okv", self.now()));
-        write_private(&path, &sealed).map_err(|_| ServiceError::Save(SaveError::Io))?;
-        Ok(path)
-    }
-
     /// The current passcode. TOTP codes follow the clock; an HOTP entry returns the code last generated with
     /// [`VaultService::next_hotp`] in this session, without changing the counter.
     ///
@@ -397,7 +380,8 @@ impl VaultService {
         let code = derive_passcode(
             &used.secret,
             used.spec,
-            Moment::Counter(next_counter.saturating_sub(1)),
+            // `next_hotp` only ever steps the counter up by one, so this is the counter the code is for.
+            Moment::Counter(next_counter - 1),
         )?;
         self.commit(doc)?;
         self.hotp_codes.insert(id, code.clone());
@@ -474,12 +458,12 @@ fn load_local(open: &OpenVault) -> LocalDoc {
         return local;
     }
     tracing::warn!("history file damaged; set aside, history starts empty");
-    // Keep the damaged file aside for diagnosis; if even that fails, it is overwritten by the next history save.
-    let mut aside = path.into_os_string();
-    aside.push(format!(".damaged-{}", system_now_ms()));
-    let _ = fs::rename(open.paths().local(), aside);
+    // Keep the damaged file aside for diagnosis until the next vault save; if even that fails, it is overwritten
+    // by the next history save.
+    let _ = fs::rename(&path, damaged_copy(&path, system_now_ms()));
     LocalDoc::default()
 }
 
+mod housekeeping;
 #[cfg(test)]
 mod tests;

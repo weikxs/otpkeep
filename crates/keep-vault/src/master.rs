@@ -1,7 +1,6 @@
 //! Deriving the data key from a master password, for systems without a keystore (design/02-data.md §3.2).
 
 use argon2::{Algorithm, Argon2, Params, Version};
-use zeroize::Zeroizing;
 
 use crate::sealed::{DataKey, KdfParams, SealError};
 
@@ -13,10 +12,20 @@ pub const KDF_TIME_COST: u32 = 3;
 pub const KDF_PARALLELISM: u32 = 1;
 
 /// Upper bounds for parameters read from a file. The header is read before the file can be authenticated, so
-/// a tampered file must not be able to make the app allocate or compute without bound.
-const MAX_MEMORY_KIB: u32 = 1024 * 1024;
-const MAX_TIME_COST: u32 = 16;
-const MAX_PARALLELISM: u32 = 8;
+/// a tampered file (a vault, or a backup from anywhere) must not be able to make the app allocate or compute
+/// without bound. Every file OTPKeep has written uses the costs above, well within these bounds.
+pub const MAX_MEMORY_KIB: u32 = 256 * 1024;
+/// See [`MAX_MEMORY_KIB`].
+pub const MAX_TIME_COST: u32 = 8;
+/// See [`MAX_MEMORY_KIB`].
+pub const MAX_PARALLELISM: u32 = 4;
+
+// Whatever this version writes, this version (and every later one) must open.
+const _: () = assert!(
+    KDF_MEMORY_KIB <= MAX_MEMORY_KIB
+        && KDF_TIME_COST <= MAX_TIME_COST
+        && KDF_PARALLELISM <= MAX_PARALLELISM
+);
 
 const KEY_LEN: usize = 32;
 
@@ -70,11 +79,13 @@ pub fn derive_data_key(password: &str, params: &KdfParams) -> Result<DataKey, Ma
         Some(KEY_LEN),
     )
     .map_err(|_| MasterError::BadParams)?;
-    let mut key = Zeroizing::new([0u8; KEY_LEN]);
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, argon_params)
-        .hash_password_into(password.as_bytes(), &params.salt, &mut *key)
-        .map_err(|_| MasterError::BadParams)?;
-    Ok(DataKey::from_bytes(*key))
+    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, argon_params);
+    // Derived straight into the key's own memory, so no copy of it is left behind.
+    DataKey::filled_with(|key| {
+        argon
+            .hash_password_into(password.as_bytes(), &params.salt, key)
+            .map_err(|_| MasterError::BadParams)
+    })
 }
 
 #[cfg(test)]

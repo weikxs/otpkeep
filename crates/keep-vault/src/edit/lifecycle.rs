@@ -128,6 +128,7 @@ fn delete_for_good(doc: &VaultDoc, ids: &[EntryId], now_ms: u64) -> VaultDoc {
 ///
 /// - [`EditError::NotFound`] for an unknown entry.
 /// - [`EditError::NotHotp`] for a TOTP entry.
+/// - [`EditError::CounterExhausted`] when the counter is already at `u64::MAX`.
 pub fn next_hotp(doc: &VaultDoc, id: EntryId, now_ms: u64) -> Result<(VaultDoc, u64), EditError> {
     let mut counter = 0;
     let doc = update_entry(doc, id, now_ms, |entry, stamp| {
@@ -135,7 +136,10 @@ pub fn next_hotp(doc: &VaultDoc, id: EntryId, now_ms: u64) -> Result<(VaultDoc, 
         if key.spec.kind() != CodeKind::CounterBased {
             return Err(EditError::NotHotp);
         }
-        counter = key.counter.saturating_add(1);
+        counter = key
+            .counter
+            .checked_add(1)
+            .ok_or(EditError::CounterExhausted)?;
         let value = KeyMaterial {
             counter,
             ..key.clone()

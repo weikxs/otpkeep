@@ -2,6 +2,7 @@
 //! (design/02-data.md §3.4, PRD FR-9.6 and FR-9.8). The rule is to stop and explain rather than start over:
 //! nothing here ever replaces existing data with an empty vault.
 
+use std::collections::HashSet;
 use std::fs;
 use std::time::Duration;
 
@@ -9,11 +10,15 @@ use keep_platform::{Keystore, KeystoreError};
 use zeroize::Zeroizing;
 
 use crate::codec::{DecodeError, decode_vault, encode_vault};
-use crate::model::VaultDoc;
+use crate::model::{EntryId, VaultDoc};
 use crate::sealed::{
-    DataKey, KdfParams, KeySource, OpenError, SEALED_FORMAT, SealedHeader, open, read_header, seal,
+    DataKey, FileKind, KdfParams, KeySource, OpenError, SEALED_FORMAT, SealError, SealedHeader,
+    open, read_header, seal,
 };
-use crate::store::{LockError, VaultLock, VaultPaths, replace_vault};
+use crate::store::{
+    LockError, VaultLock, VaultPaths, remove_damaged_copies, replace_vault,
+    replace_vault_forgetting_previous,
+};
 
 mod create;
 
@@ -95,34 +100,81 @@ pub struct OpenVault {
     key: DataKey,
     doc: VaultDoc,
     read_only: bool,
+    /// Whether the damaged copies set aside earlier have been removed, which the first save does.
+    set_aside_removed: bool,
     _lock: VaultLock,
 }
 
 impl OpenVault {
+    pub(crate) fn new(
+        paths: VaultPaths,
+        header: SealedHeader,
+        key: DataKey,
+        doc: VaultDoc,
+        read_only: bool,
+        lock: VaultLock,
+    ) -> Self {
+        Self {
+            paths,
+            header,
+            key,
+            doc,
+            read_only,
+            set_aside_removed: false,
+            _lock: lock,
+        }
+    }
+
     /// The data directory.
     pub(crate) fn paths(&self) -> &VaultPaths {
         &self.paths
     }
 
-    /// Seals `local.okv` contents with this vault's key.
-    pub(crate) fn seal_local(&self, plaintext: &[u8]) -> Result<Vec<u8>, crate::sealed::SealError> {
+    /// Whether a newer version has taken over this data, so nothing may be written or removed.
+    pub(crate) const fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Seals `plaintext` with this vault's key as a file of `kind`.
+    fn seal_as(&self, kind: FileKind, plaintext: &[u8]) -> Result<Vec<u8>, SealError> {
         let header = SealedHeader {
-            kind: crate::sealed::FileKind::Local,
+            kind,
             ..self.header.clone()
         };
         seal(&header, &self.key, plaintext)
     }
 
-    /// The current vault sealed again with this vault's key, for a backup copy.
-    pub(crate) fn seal_copy(&self) -> Result<Vec<u8>, crate::sealed::SealError> {
-        seal(&self.header, &self.key, &encode_vault(&self.doc))
+    /// Seals `local.okv` contents with this vault's key.
+    pub(crate) fn seal_local(&self, plaintext: &[u8]) -> Result<Vec<u8>, SealError> {
+        self.seal_as(FileKind::Local, plaintext)
+    }
+
+    /// Seals a backup of vault contents with this vault's key. Its kind is "backup", so it can never be
+    /// mistaken for, or put in place of, the vault itself.
+    pub(crate) fn seal_backup(&self, plaintext: &[u8]) -> Result<Vec<u8>, SealError> {
+        self.seal_as(FileKind::Backup, plaintext)
+    }
+
+    /// The current vault sealed again with this vault's key, as a backup.
+    pub(crate) fn seal_copy(&self) -> Result<Vec<u8>, SealError> {
+        self.seal_backup(&encode_vault(&self.doc))
     }
 
     /// Opens `local.okv` with this vault's key.
     pub(crate) fn open_local(&self, bytes: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
         match open(bytes, &self.key) {
-            Ok((header, plaintext)) if header.kind == crate::sealed::FileKind::Local => {
-                Some(plaintext)
+            Ok((header, plaintext)) if header.kind == FileKind::Local => Some(plaintext),
+            _ => None,
+        }
+    }
+
+    /// Opens a backup this vault's key sealed, returning the kind it was sealed as. Pre-pairing backups made
+    /// before backups had their own kind were sealed as "vault"; they are accepted here, and only here, so they
+    /// can be sealed again as backups.
+    pub(crate) fn open_backup(&self, bytes: &[u8]) -> Option<(FileKind, Zeroizing<Vec<u8>>)> {
+        match open(bytes, &self.key) {
+            Ok((header, plaintext)) if header.kind != FileKind::Local => {
+                Some((header.kind, plaintext))
             }
             _ => None,
         }
@@ -136,6 +188,11 @@ impl OpenVault {
 
     /// Writes `doc` and makes it the current contents. On failure nothing changes.
     ///
+    /// When `doc` drops entries the current contents have (a permanent delete, the trash emptying itself, or
+    /// a sync), `vault.okv.prev` becomes the new version too, so the deleted secrets do not stay on disk in
+    /// the previous copy. The first save also removes damaged copies set aside earlier: a vault that saves
+    /// fine means whatever damaged them has been dealt with.
+    ///
     /// # Errors
     ///
     /// Returns [`SaveError`].
@@ -145,14 +202,31 @@ impl OpenVault {
         }
         let plaintext = encode_vault(&doc);
         let sealed = seal(&self.header, &self.key, &plaintext).map_err(|_| SaveError::Seal)?;
-        replace_vault(&self.paths, &sealed).map_err(|error| {
+        let written = if drops_entries(&self.doc, &doc) {
+            replace_vault_forgetting_previous(&self.paths, &sealed)
+        } else {
+            replace_vault(&self.paths, &sealed)
+        };
+        written.map_err(|error| {
             tracing::warn!(kind = ?error.kind(), "vault save failed");
             SaveError::Io
         })?;
         tracing::debug!(entries = doc.entries.len(), "vault saved");
         self.doc = doc;
+        if !self.set_aside_removed {
+            self.set_aside_removed = true;
+            if let Err(error) = remove_damaged_copies(&self.paths) {
+                tracing::warn!(kind = ?error.kind(), "damaged copies not removed");
+            }
+        }
         Ok(())
     }
+}
+
+/// Whether `next` lacks an entry `current` has.
+fn drops_entries(current: &VaultDoc, next: &VaultDoc) -> bool {
+    let kept: HashSet<EntryId> = next.entries.iter().map(|e| e.id).collect();
+    current.entries.iter().any(|e| !kept.contains(&e.id))
 }
 
 /// Decides what to do with the data in `paths`, taking the lock (waiting up to `lock_wait`).
@@ -259,9 +333,7 @@ pub(crate) fn split_stored_key(stored: &[u8]) -> Option<([u8; KEY_ID_LEN], DataK
         return None;
     }
     let (id, key) = stored.split_at(KEY_ID_LEN);
-    let mut key_bytes = Zeroizing::new([0u8; DATA_KEY_LEN]);
-    key_bytes.copy_from_slice(key);
-    Some((id.try_into().ok()?, DataKey::from_bytes(*key_bytes)))
+    Some((id.try_into().ok()?, DataKey::from_slice(key)?))
 }
 
 /// The keystore value for a key id and data key.
@@ -283,6 +355,11 @@ pub(crate) fn open_with_key(
         OpenError::UnsupportedFormat(format) => StopReason::NewerFormat(format),
         _ => damaged(paths),
     })?;
+    // Only a vault may be opened as the vault: `local.okv` or a backup sealed with the same key, copied over
+    // `vault.okv`, decrypts fine but must not be taken for it.
+    if header.kind != FileKind::Vault {
+        return Err(damaged(paths));
+    }
     let doc = decode_vault(&plaintext).map_err(|error| match error {
         DecodeError::UnsupportedFormat(format) => {
             StopReason::NewerFormat(u16::try_from(format).unwrap_or(u16::MAX))
@@ -290,14 +367,7 @@ pub(crate) fn open_with_key(
         _ => damaged(paths),
     })?;
     let newer = paths.newer_vault_versions().map_err(|_| StopReason::Io)?;
-    let open = OpenVault {
-        paths: paths.clone(),
-        header,
-        key,
-        doc,
-        read_only: !newer.is_empty(),
-        _lock: lock,
-    };
+    let open = OpenVault::new(paths.clone(), header, key, doc, !newer.is_empty(), lock);
     Ok(match newer.last() {
         Some(&newer_version) => Startup::ReadOnly {
             open,

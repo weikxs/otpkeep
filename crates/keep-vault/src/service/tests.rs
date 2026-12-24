@@ -14,27 +14,27 @@ use crate::history::HistoryField;
 use crate::open::{SaveError, Startup, create_vault, start};
 use crate::store::{VaultPaths, test_dir};
 
-const WAIT: Duration = Duration::from_millis(200);
+pub(super) const WAIT: Duration = Duration::from_millis(200);
 const MINUTE_MS: u64 = 60_000;
 
 /// A clock the test moves by hand.
 #[derive(Clone)]
-struct TestClock(Arc<AtomicU64>);
+pub(super) struct TestClock(Arc<AtomicU64>);
 
 impl TestClock {
-    fn at(ms: u64) -> Self {
+    pub(super) fn at(ms: u64) -> Self {
         Self(Arc::new(AtomicU64::new(ms)))
     }
-    fn set(&self, ms: u64) {
+    pub(super) fn set(&self, ms: u64) {
         self.0.store(ms, Ordering::SeqCst);
     }
-    fn source(&self) -> impl Fn() -> u64 + Send + Sync + 'static {
+    pub(super) fn source(&self) -> impl Fn() -> u64 + Send + Sync + 'static {
         let time = Arc::clone(&self.0);
         move || time.load(Ordering::SeqCst)
     }
 }
 
-fn new_entry(title: &str, byte: u8, spec: CodeSpec) -> NewEntry {
+pub(super) fn new_entry(title: &str, byte: u8, spec: CodeSpec) -> NewEntry {
     NewEntry {
         title: title.to_owned(),
         issuer: "Example Cloud".to_owned(),
@@ -53,7 +53,7 @@ fn hotp() -> CodeSpec {
 }
 
 /// A new vault in a fresh directory, and a service on it.
-fn service(clock: &TestClock) -> (tempfile::TempDir, MemoryKeystore, VaultService) {
+pub(super) fn service(clock: &TestClock) -> (tempfile::TempDir, MemoryKeystore, VaultService) {
     let dir = test_dir();
     let keystore = MemoryKeystore::new();
     let open = create_vault(&VaultPaths::new(dir.path()), &keystore, WAIT).unwrap();
@@ -269,7 +269,7 @@ fn a_damaged_history_file_does_not_block_the_vault() {
     );
 }
 
-fn reopen_after_drop(
+pub(super) fn reopen_after_drop(
     dir: &tempfile::TempDir,
     keystore: &MemoryKeystore,
     clock: &TestClock,

@@ -4,7 +4,9 @@
 use ciborium::Value;
 use zeroize::Zeroizing;
 
-use crate::codec::{DecodeError, MapReader, as_fixed, as_u64, extra_pairs, int, wipe};
+use crate::codec::{
+    DecodeError, MapReader, as_fixed, as_u64, decode_items, extra_pairs, int, wipe,
+};
 use crate::model::{EntryId, Extra};
 
 /// Versions kept per entry and field.
@@ -159,10 +161,7 @@ fn decode(value: &mut Value) -> Result<LocalDoc, DecodeError> {
     let Value::Array(mut records) = map.required(KEY_RECORDS, "local.history")? else {
         return Err(DecodeError::Invalid("local.history"));
     };
-    let history = records
-        .iter_mut()
-        .map(decode_version)
-        .collect::<Result<_, _>>()?;
+    let history = decode_items(&mut records, decode_version)?;
     Ok(LocalDoc {
         history,
         extra: map.into_extra(),
