@@ -31,8 +31,8 @@ pub const EXIT_OK: u8 = 0;
 pub const EXIT_NO_MATCH: u8 = 2;
 /// Several entries matched; the candidates are listed.
 pub const EXIT_MULTIPLE_MATCHES: u8 = 3;
-/// Locked, and unlocking was not possible.
-pub const EXIT_LOCKED: u8 = 4;
+// Exit code 4 is not used: a locked vault is unlocked, or fails as `AUTH_FAILED` or `BUSY`.
+
 /// Authentication failed or was cancelled.
 pub const EXIT_AUTH_FAILED: u8 = 5;
 /// Another process is using the vault.
