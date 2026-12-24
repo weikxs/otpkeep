@@ -56,6 +56,7 @@ impl Pool {
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "one generator, shape by shape")]
 fn random_graph(seed: u64, pool: &Pool) -> (MemberEvent, Vec<MemberEvent>) {
     let mut rng = Rng(seed);
     let origin = root(&pool.devices[0], 1);
@@ -131,7 +132,7 @@ fn random_graph(seed: u64, pool: &Pool) -> (MemberEvent, Vec<MemberEvent>) {
         // Now and then a device is admitted twice, one admitter is removed concurrently, and the device signs on
         // both branches.
         if rng.below(12) == 0 {
-            let (b, c, a) = (
+            let (first, second, twice) = (
                 pool.pick(&mut rng),
                 pool.pick(&mut rng),
                 pool.pick(&mut rng),
@@ -143,32 +144,32 @@ fn random_graph(seed: u64, pool: &Pool) -> (MemberEvent, Vec<MemberEvent>) {
                     .copied()
                     .unwrap_or(id(&origin))
             };
-            let ja1 = sign_causal(b, &GROUP, join_kind(a), stamp, &[after(b)]);
-            let r_b = sign_causal(
+            let by_first = sign_causal(first, &GROUP, join_kind(twice), stamp, &[after(first)]);
+            let removal = sign_causal(
                 founder,
                 &GROUP,
                 MemberKind::Remove {
-                    device: b.device_id(),
+                    device: first.device_id(),
                 },
                 stamp,
                 &[after(founder)],
             );
-            let ja2 = sign_causal(c, &GROUP, join_kind(a), stamp, &[after(c)]);
-            let s = sign_causal(
-                a,
+            let by_second = sign_causal(second, &GROUP, join_kind(twice), stamp, &[after(second)]);
+            let on_first = sign_causal(
+                twice,
                 &GROUP,
                 join_kind(pool.pick(&mut rng)),
                 stamp,
-                &[id(&ja1)],
+                &[id(&by_first)],
             );
-            let k = sign_causal(
-                a,
+            let on_second = sign_causal(
+                twice,
                 &GROUP,
                 join_kind(pool.pick(&mut rng)),
                 stamp,
-                &[id(&ja2)],
+                &[id(&by_second)],
             );
-            events.extend([ja1, r_b, ja2, s, k]);
+            events.extend([by_first, removal, by_second, on_first, on_second]);
         }
         // Now and then the same device forks into several branches at once, off the same parents.
         if rng.below(8) == 0 {
