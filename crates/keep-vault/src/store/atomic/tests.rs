@@ -1,8 +1,7 @@
 use std::fs;
 
 use super::{
-    VaultPaths, damaged_copy, remove_damaged_copies, replace_vault,
-    replace_vault_forgetting_previous,
+    VaultPaths, damaged_copies, damaged_copy, replace_vault, replace_vault_forgetting_previous,
 };
 use crate::store::test_dir;
 
