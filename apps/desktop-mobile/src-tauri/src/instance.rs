@@ -213,7 +213,8 @@ pub fn release(data_dir: Option<&Path>) {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::{Claim, imp};
 
