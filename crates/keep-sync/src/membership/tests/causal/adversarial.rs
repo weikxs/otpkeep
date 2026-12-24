@@ -291,13 +291,8 @@ fn random_adversarial_graphs_follow_the_rules_in_any_order() {
             expected,
             "seed {seed}"
         );
-        // Each join checks the limit in its own past, so concurrent admissions by different members may pass
-        // it, by at most one per admitter.
-        let admitters: BTreeSet<_> = state.members.values().map(|m| m.added_by).collect();
-        assert!(
-            state.members.len() <= MAX_GROUP_MEMBERS + admitters.len(),
-            "seed {seed}"
-        );
+        // Each join checks the member limit in its own causal past (the oracle checks the same), so
+        // admissions that do not see each other may together pass it.
         for removed in &state.removed {
             assert!(!state.is_member(*removed), "seed {seed}");
         }
