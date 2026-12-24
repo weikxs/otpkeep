@@ -113,7 +113,7 @@ pub(crate) fn sync_wait(
     })?;
     match outcome {
         WindowOutcome::Synced { peer, result } => {
-            commit(&mut service, &peer, result.doc, &result.overwritten)
+            commit(&mut service, &peer, result.doc, &result.overwritten, now())
         }
         WindowOutcome::Removed { keep } => Err(removed(&mut service, *keep)),
         WindowOutcome::Closed(reason) => Err(closed(reason)),
@@ -168,7 +168,7 @@ pub(crate) fn sync_join(
     let outcome = rt.block_on(join_sync(&joiner, &window, code, &doc, now));
     match outcome {
         JoinOutcome::Synced { peer, result } => {
-            commit(&mut service, &peer, result.doc, &result.overwritten)
+            commit(&mut service, &peer, result.doc, &result.overwritten, now())
         }
         JoinOutcome::Removed { keep } => Err(removed(&mut service, *keep)),
         JoinOutcome::Busy => Err(stopped(keep_sync::channel::message::ErrorCode::Busy)),
@@ -194,8 +194,10 @@ pub(super) fn commit(
         keep_vault::history::HistoryField,
         String,
     )],
+    now_ms: u64,
 ) -> Result<Printed, CliError> {
     let before = service.doc().entries.len();
+    let doc = keep_sync::housekeeping::prune_settled_tombstones(&doc, now_ms);
     service
         .commit_synced(doc, overwritten)
         .map_err(service_error)?;
@@ -235,7 +237,7 @@ pub(super) fn closed(reason: CloseReason) -> CliError {
             "ALLOW_TIMEOUT",
             "the request was not allowed within 30 seconds",
         ),
-        CloseReason::DataIdle | CloseReason::SessionTimeout => not_synced(
+        CloseReason::SessionTimeout => not_synced(
             "SESSION_TIMEOUT",
             "the session timed out; nothing was changed",
         ),

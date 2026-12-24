@@ -5,6 +5,7 @@ use keep_sync::group::{
     DeviceRow, GroupError, Staleness, device_rows, found_group, identity_of, leave_group,
     remove_member, rename_self,
 };
+use keep_sync::housekeeping::prune_settled_tombstones;
 use keep_sync::identity::{DeviceIdentity, short_fingerprint};
 use keep_sync::merge::merge;
 use keep_vault::history::HistoryField;
@@ -167,6 +168,7 @@ impl Core {
         participants: &[DeviceId],
     ) -> Result<(), CoreError> {
         let base = self.session_base.take();
+        let now = (self.clock)();
         let service = self.writable()?;
         let current = service.doc();
         // The result goes first: it carries the group and this device's keys a pairing has just made.
@@ -175,6 +177,8 @@ impl Core {
         } else {
             merge(&doc, current, participants)
         };
+        // Last, so a merge with the current data cannot bring a cleared tombstone back.
+        let doc = prune_settled_tombstones(&doc, now);
         Ok(service.commit_synced(doc, overwritten)?)
     }
 

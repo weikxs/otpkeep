@@ -211,6 +211,16 @@ async fn write_frame<S: AsyncWrite + Unpin>(
     Ok(())
 }
 
+/// Appends `part` to `message` unless that would make it longer than `total`, the length the message
+/// announced (and reserved).
+fn append_within(message: &mut Vec<u8>, part: &[u8], total: usize) -> Result<(), ChannelError> {
+    if message.len().saturating_add(part.len()) > total {
+        return Err(ChannelError::Tampered);
+    }
+    message.extend_from_slice(part);
+    Ok(())
+}
+
 async fn read_frame<S: AsyncRead + Unpin>(stream: &mut S) -> Result<Vec<u8>, ChannelError> {
     let len = stream.read_u16().await?;
     let mut frame = vec![0u8; usize::from(len)];
@@ -283,8 +293,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     /// Returns [`ChannelError::Tampered`] for a changed frame, [`ChannelError::TooLarge`], or a connection
     /// error.
     pub async fn recv(&mut self) -> Result<Zeroizing<Vec<u8>>, ChannelError> {
-        let mut message = Zeroizing::new(Vec::new());
-        let mut first = self.decrypt_frame().await?;
+        let first = self.decrypt_frame().await?;
         if first.len() < LENGTH_PREFIX {
             return Err(ChannelError::Tampered);
         }
@@ -294,14 +303,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         if total > MAX_MESSAGE || self.received.saturating_add(total) > MAX_SESSION {
             return Err(ChannelError::TooLarge);
         }
-        message.extend_from_slice(&first[LENGTH_PREFIX..]);
-        first.clear();
+        // The whole message fits in what is reserved here, so the buffer never moves and leaves no copy of the
+        // plaintext behind; a frame that would overflow it is refused before it is copied.
+        let mut message = Zeroizing::new(Vec::with_capacity(total));
+        append_within(&mut message, &first[LENGTH_PREFIX..], total)?;
+        drop(first);
         while message.len() < total {
             let next = self.decrypt_frame().await?;
-            message.extend_from_slice(&next);
-        }
-        if message.len() != total {
-            return Err(ChannelError::Tampered);
+            append_within(&mut message, &next, total)?;
         }
         self.received += total;
         Ok(message)

@@ -13,6 +13,9 @@ use keep_sync::lan::announce::{Announcement, FoundWindow};
 use keep_sync::transport::Incoming;
 use tokio::sync::mpsc;
 
+// The GATT byte stream is for the Windows transport, which does not exist yet; until it does, only its tests
+// build it, so no unused stream code ships in the app.
+#[cfg(test)]
 pub mod gatt;
 #[cfg(target_os = "macos")]
 mod macos;

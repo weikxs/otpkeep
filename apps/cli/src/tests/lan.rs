@@ -371,3 +371,50 @@ fn a_removed_device_leaves_the_device_list() {
     let after = super::cli(Some(mac.dir.path()), &mac.keystore, &["devices"], "");
     assert!(!after.out.contains("Lost phone"), "{}", after.out);
 }
+
+#[test]
+fn with_invite_dash_the_invite_is_pasted_at_the_terminal_not_passed_as_an_argument() {
+    let phone = Device::new(false);
+    let asked = Mutex::new(Vec::new());
+    let answer = |prompt: Prompt| match prompt {
+        Prompt::Text(question) => {
+            asked.lock().unwrap().push(question);
+            Some("  not an invite \n".to_owned())
+        }
+        _ => None,
+    };
+
+    let result = phone.run(
+        &WindowDirectory::default(),
+        &["pair", "join", "--invite", "-", "--json"],
+        &answer,
+        &Shared::default(),
+    );
+
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].contains("invite"), "{asked:?}");
+    assert_ne!(result.code, EXIT_OK);
+    assert!(result.out.contains("INVALID_INVITE"), "{}", result.out);
+    assert!(!result.out.contains("Warning"), "{}", result.out);
+}
+
+#[test]
+fn an_invite_given_on_the_command_line_still_works_but_is_warned_about() {
+    let phone = Device::new(false);
+
+    let result = phone.run(
+        &WindowDirectory::default(),
+        &["pair", "join", "--invite", "not an invite"],
+        &yes,
+        &Shared::default(),
+    );
+
+    assert_ne!(result.code, EXIT_OK);
+    assert!(
+        result.out.contains("Warning") && result.out.contains("--invite -"),
+        "{}",
+        result.out
+    );
+    assert!(!result.err.is_empty(), "the invite was read and refused");
+}

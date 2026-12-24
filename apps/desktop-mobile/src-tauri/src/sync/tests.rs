@@ -33,7 +33,7 @@ impl Notify for Seen {
 }
 
 struct Device {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     core: SharedCore,
     sync: Syncer,
     seen: Arc<Seen>,
@@ -79,7 +79,7 @@ fn device(directory: &WindowDirectory, links: &str) -> Device {
         Arc::new(now),
     );
     Device {
-        _dir: dir,
+        dir,
         core,
         sync,
         seen,
@@ -390,4 +390,81 @@ async fn a_session_result_ahead_of_the_data_keeps_local_edits_and_counters() {
         .find(|e| e.id.to_string() == token)
         .map(|e| e.key.value.counter);
     assert_eq!(counter, Some(1), "the counter never goes back");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_window_stops_announcing_at_once_so_only_one_window_is_ever_open() {
+    let directory = WindowDirectory::default();
+    let a = device(&directory, "otpauth://totp/A:a?secret=JBSWY3DPEHPK3PXP");
+    let b = device(&directory, "");
+    a.sync.open_pair_window(Some("设备 A"), None).await.unwrap();
+    a.sync.close();
+    a.sync.open_pair_window(Some("设备 A"), None).await.unwrap();
+    let code = a.sync.view().session.unwrap().code.unwrap();
+
+    let found = b.sync.search(Looking::Pair).await.unwrap();
+
+    assert_eq!(found.len(), 1, "the closed window was still announced");
+    b.sync
+        .join_pair(&PairWith::Found { index: 0, code }, Some("设备 B"), false)
+        .unwrap();
+    answer_until_done(&[&a, &b], true).await;
+    assert_eq!(b.sync.view().last.unwrap().code, "PAIRED");
+}
+
+/// A opens a pairing window and B finds it; returns the code shown on A.
+async fn pairing_found(a: &Device, b: &Device) -> String {
+    a.sync.open_pair_window(Some("设备 A"), None).await.unwrap();
+    let code = a.sync.view().session.unwrap().code.unwrap();
+    let found = b.sync.search(Looking::Pair).await.unwrap();
+    assert_eq!(found.len(), 1);
+    code
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replacing_entries_that_cannot_be_backed_up_does_not_start_pairing() {
+    let directory = WindowDirectory::default();
+    let a = device(&directory, "otpauth://totp/A:a?secret=JBSWY3DPEHPK3PXP");
+    let b = device(&directory, "otpauth://totp/B:b?secret=GEZDGNBVGY3TQOJQ");
+    // A file where the backups folder belongs: no backup can be written.
+    std::fs::write(b.dir.path().join("backups"), b"").unwrap();
+    let code = pairing_found(&a, &b).await;
+
+    let refused = b
+        .sync
+        .join_pair(&PairWith::Found { index: 0, code }, Some("设备 B"), true)
+        .unwrap_err();
+
+    assert_eq!(refused.0, "SAVE_FAILED");
+    assert!(b.sync.view().session.is_none());
+    assert_eq!(titles(&b), ["B"], "the entries stay");
+    a.sync.close();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replacing_backs_up_entries_in_the_trash_too() {
+    let directory = WindowDirectory::default();
+    let a = device(&directory, "otpauth://totp/A:a?secret=JBSWY3DPEHPK3PXP");
+    let b = device(&directory, "otpauth://totp/B:b?secret=GEZDGNBVGY3TQOJQ");
+    {
+        let mut core = b.core.lock().unwrap();
+        let id = core.list("").unwrap()[0].id.clone();
+        core.trash(&id).unwrap();
+    }
+    let code = pairing_found(&a, &b).await;
+
+    b.sync
+        .join_pair(&PairWith::Found { index: 0, code }, Some("设备 B"), true)
+        .unwrap();
+    answer_until_done(&[&a, &b], true).await;
+
+    assert_eq!(b.sync.view().last.unwrap().code, "PAIRED");
+    let backups: Vec<_> = std::fs::read_dir(b.dir.path().join("backups"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        backups.iter().any(|name| name.starts_with("pre-pairing-")),
+        "{backups:?}"
+    );
 }

@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use keep_vault::edit::move_to_trash;
 use keep_vault::{DeviceId, Entry, EntryId, VaultDoc};
 
+use crate::membership::membership;
+
 /// Tombstones are kept at least this long, even when every member holds them.
 pub const TOMBSTONE_GRACE_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -66,6 +68,17 @@ pub fn prune_tombstones(doc: &VaultDoc, required: &BTreeSet<DeviceId>, now_ms: u
     VaultDoc {
         tombstones,
         ..doc.clone()
+    }
+}
+
+/// Clears the tombstones this device may clear after a sync: those held by every device that was ever in its
+/// group (current and former members, by its own view of the membership) and older than
+/// [`TOMBSTONE_GRACE_MS`]. Outside a group nothing is cleared. Call it on the state about to be committed.
+#[must_use]
+pub fn prune_settled_tombstones(doc: &VaultDoc, now_ms: u64) -> VaultDoc {
+    match &doc.group {
+        Some(group) => prune_tombstones(doc, &membership(group).required_for_cleanup(), now_ms),
+        None => doc.clone(),
     }
 }
 

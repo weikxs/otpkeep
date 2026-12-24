@@ -11,6 +11,8 @@ use keep_sync::lan::announce::FoundWindow;
 use keep_vault::history::HistoryField;
 use keep_vault::{DeviceId, EntryId, VaultDoc};
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use zeroize::Zeroizing;
 
 use crate::core::{Clock, Core, CoreError};
 
@@ -108,9 +110,13 @@ struct State {
     asks: HashMap<u64, oneshot::Sender<bool>>,
     next_ask: u64,
     found: Vec<FoundWindow>,
-    /// The open pairing window's invite QR code (SVG), kept back until asked for.
-    invite: Option<String>,
-    task: Option<tokio::task::AbortHandle>,
+    /// The open pairing window's invite QR code (SVG), kept back until asked for. It carries the invite
+    /// secret, so it is wiped when dropped.
+    invite: Option<Zeroizing<String>>,
+    /// The running session. Aborting it drops everything it holds: listeners, announcements, codes.
+    task: Option<JoinHandle<()>>,
+    /// Sessions just aborted, until their tasks have really stopped; the next window waits for them.
+    closing: Vec<JoinHandle<()>>,
     /// Counts sessions, so a session that was closed cannot report afterwards.
     generation: u64,
 }
@@ -162,15 +168,17 @@ impl Syncer {
     pub fn invite(&self) -> Option<String> {
         let state = self.state();
         state.view.session.as_ref()?;
-        state.invite.clone()
+        state.invite.as_ref().map(|svg| svg.as_str().to_owned())
     }
 
-    /// Closes the window or stops the session; nothing is saved from it.
+    /// Closes the window or stops the session; nothing is saved from it. Its listeners, announcements and
+    /// code go with it; call this too when the app quits.
     pub fn close(&self) {
         let cancelled = {
             let mut state = self.state();
             if let Some(task) = state.task.take() {
                 task.abort();
+                state.closing.push(task);
             }
             state.asks.clear();
             state.invite = None;
@@ -184,6 +192,15 @@ impl Syncer {
         };
         if cancelled {
             self.publish();
+        }
+    }
+
+    /// Waits until a session closed a moment ago has really stopped, so two windows never overlap.
+    async fn finish_closing(&self) {
+        let closing = std::mem::take(&mut self.state().closing);
+        for task in closing {
+            // An aborted task ends with a cancellation error; either way it has stopped.
+            let _ = task.await;
         }
     }
 
@@ -277,12 +294,14 @@ impl Syncer {
         receiver
     }
 
-    fn keep_task(&self, generation: u64, task: tokio::task::AbortHandle) {
+    fn keep_task(&self, generation: u64, task: JoinHandle<()>) {
         let mut state = self.state();
         if state.generation == generation {
             state.task = Some(task);
         } else {
+            // Closed while it was starting.
             task.abort();
+            state.closing.push(task);
         }
     }
 

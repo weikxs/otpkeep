@@ -150,7 +150,7 @@ impl Syncer {
             };
             this.settle(generation, SessionKind::SyncJoin, peer.as_ref(), ended);
         });
-        self.keep_task(generation, task.abort_handle());
+        self.keep_task(generation, task);
         Ok(())
     }
 
@@ -210,12 +210,18 @@ impl Syncer {
             },
             |a| joining(SessionKind::PairJoin, a),
         );
+        if self.state().view.session.is_some() {
+            return Err(SyncError("SESSION_RUNNING"));
+        }
+        // Replacing drops every entry, those in the trash too: back them all up first, and never start a
+        // pairing that would drop entries that could not be backed up.
+        if replace && !start.doc.entries.is_empty() {
+            self.core().backup_before_pairing().map_err(|_| {
+                tracing::warn!("the entries could not be backed up, so pairing did not start");
+                SyncError("SAVE_FAILED")
+            })?;
+        }
         let generation = self.begin(session)?;
-        let had_entries = start
-            .doc
-            .entries
-            .iter()
-            .any(|e| e.trashed_at.value.is_none());
         let mode = if replace {
             JoinMode::Replace
         } else {
@@ -240,16 +246,8 @@ impl Syncer {
             )
             .await;
             let (peer, ended) = match outcome {
-                JoinPairOutcome::Paired {
-                    peer,
-                    result,
-                    replaced,
-                } => {
-                    if replaced && had_entries && this.core().backup_before_pairing().is_err() {
-                        tracing::warn!(
-                            "the entries could not be backed up before they were replaced"
-                        );
-                    }
+                // A replace dropped this device's entries; they were backed up before the session began.
+                JoinPairOutcome::Paired { peer, result, .. } => {
                     let participants = [me, peer.device];
                     (
                         Some(peer),
@@ -265,7 +263,7 @@ impl Syncer {
             };
             this.settle(generation, SessionKind::PairJoin, peer.as_ref(), ended);
         });
-        self.keep_task(generation, task.abort_handle());
+        self.keep_task(generation, task);
         Ok(())
     }
 }

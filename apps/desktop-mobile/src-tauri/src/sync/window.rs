@@ -25,6 +25,7 @@ impl Syncer {
     ///
     /// Returns [`SyncError`], for example `NOT_IN_GROUP`, `SESSION_RUNNING` or `NO_ELIGIBLE_INTERFACE`.
     pub async fn open_sync_window(&self, minutes: Option<u64>) -> Result<(), SyncError> {
+        self.finish_closing().await;
         let start = self.core().session_start()?;
         let identity = start.identity.ok_or(SyncError("NOT_IN_GROUP"))?;
         let group = start.doc.group.clone().ok_or(SyncError("NOT_IN_GROUP"))?;
@@ -71,34 +72,30 @@ impl Syncer {
         let wall = self.inner.clock.clone();
         let me = identity.device_id();
         let this = self.clone();
+        // The window runs inside this one task, so closing it (aborting the task) drops the listeners, the
+        // announcements and the code at once.
         let task = tokio::spawn(async move {
-            let session = tokio::spawn(run_sync_window(
-                window,
-                opened.acceptor,
-                (),
-                current,
-                wall,
-                events,
-            ));
-            let last_peer = this.relay(generation, SessionKind::SyncWindow, asks).await;
-            let (peer, ended) = match session.await {
-                Ok(WindowOutcome::Synced { peer, result }) => {
+            let (outcome, last_peer) = tokio::join!(
+                run_sync_window(window, opened.acceptor, (), current, wall, events),
+                this.relay(generation, SessionKind::SyncWindow, asks),
+            );
+            let (peer, ended) = match outcome {
+                WindowOutcome::Synced { peer, result } => {
                     let participants = [me, peer.device];
                     (
                         Some(peer),
                         saved("SYNCED", result.doc, result.overwritten, participants),
                     )
                 }
-                Ok(WindowOutcome::Removed { keep }) => {
+                WindowOutcome::Removed { keep } => {
                     (last_peer, saved("REMOVED", *keep, Vec::new(), [me, me]))
                 }
-                Ok(WindowOutcome::Closed(reason)) => (last_peer, Ended::Stop(close_code(reason))),
-                Ok(WindowOutcome::Stopped(code)) => (last_peer, Ended::Stop(stop_code(code))),
-                Err(_) => (last_peer, Ended::Stop("CANCELLED")),
+                WindowOutcome::Closed(reason) => (last_peer, Ended::Stop(close_code(reason))),
+                WindowOutcome::Stopped(code) => (last_peer, Ended::Stop(stop_code(code))),
             };
             this.settle(generation, SessionKind::SyncWindow, peer.as_ref(), ended);
         });
-        self.keep_task(generation, task.abort_handle());
+        self.keep_task(generation, task);
         Ok(())
     }
 
@@ -113,6 +110,7 @@ impl Syncer {
         name: Option<&str>,
         minutes: Option<u64>,
     ) -> Result<(), SyncError> {
+        self.finish_closing().await;
         if self.state().view.session.is_some() {
             return Err(SyncError("SESSION_RUNNING"));
         }
@@ -151,9 +149,7 @@ impl Syncer {
         };
         let invite_svg = opened.lan.as_ref().and_then(|(addrs, port)| {
             let text = invite_text(addrs, *port, &announcement, &secret);
-            qr_svg(&text, QrEcc::Medium)
-                .ok()
-                .map(|svg| svg.as_str().to_owned())
+            qr_svg(&text, QrEcc::Medium).ok()
         });
         let skipped = skipped_views(&opened.skipped);
         let has_invite = invite_svg.is_some();
@@ -177,31 +173,26 @@ impl Syncer {
         let wall = self.inner.clock.clone();
         let me = identity.device_id();
         let this = self.clone();
+        // As for a sync window: one task, so closing it tears everything down at once.
         let task = tokio::spawn(async move {
-            let session = tokio::spawn(run_pair_window(
-                window,
-                opened.acceptor,
-                (),
-                current,
-                wall,
-                events,
-            ));
-            let last_peer = this.relay(generation, SessionKind::PairWindow, asks).await;
-            let (peer, ended) = match session.await {
-                Ok(PairOutcome::Paired { peer, result }) => {
+            let (outcome, last_peer) = tokio::join!(
+                run_pair_window(window, opened.acceptor, (), current, wall, events),
+                this.relay(generation, SessionKind::PairWindow, asks),
+            );
+            let (peer, ended) = match outcome {
+                PairOutcome::Paired { peer, result } => {
                     let participants = [me, peer.device];
                     (
                         Some(peer),
                         saved("PAIRED", result.doc, result.overwritten, participants),
                     )
                 }
-                Ok(PairOutcome::Closed(reason)) => (last_peer, Ended::Stop(close_code(reason))),
-                Ok(PairOutcome::Stopped(code)) => (last_peer, Ended::Stop(stop_code(code))),
-                Err(_) => (last_peer, Ended::Stop("CANCELLED")),
+                PairOutcome::Closed(reason) => (last_peer, Ended::Stop(close_code(reason))),
+                PairOutcome::Stopped(code) => (last_peer, Ended::Stop(stop_code(code))),
             };
             this.settle(generation, SessionKind::PairWindow, peer.as_ref(), ended);
         });
-        self.keep_task(generation, task.abort_handle());
+        self.keep_task(generation, task);
         Ok(())
     }
 }

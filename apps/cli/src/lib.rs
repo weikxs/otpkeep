@@ -92,7 +92,7 @@ Commands:
   pair open      Add a device to this device's sync group (starting a group if there is none)
                    --minutes <1-5>, --name <name of this device>, --qr  also print the invite and its QR code
   pair join      Join a sync group: find the waiting device and enter its pairing code
-                   --invite <text>  use an invite instead of searching; --to <name|fingerprint>
+                   --invite -  paste an invite when asked instead of searching; --to <name|fingerprint>
                    --name <name of this device>; --replace  drop this device's entries (backed up first)
   devices        List the devices of the sync group
   devices remove <fingerprint>   Remove a device from the sync group for good

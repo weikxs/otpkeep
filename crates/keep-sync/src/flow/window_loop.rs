@@ -1,5 +1,6 @@
 //! The opener's window loop, shared by pairing and sync: one connection at a time in its own task, `BUSY` for
-//! the rest, the window's timers, and no more listening or announcing once a code is verified.
+//! the rest, the window's timers, and no more listening or announcing once a code is verified. Dropping the
+//! loop (the window was closed) stops the connection's task with it.
 
 use std::time::Duration;
 
@@ -31,7 +32,25 @@ pub(crate) enum Progress<O> {
     Finished(O),
 }
 
-type Current<O> = Option<(ConnectionId, JoinHandle<()>, mpsc::Receiver<Progress<O>>)>;
+/// The connection's task, stopped when this is dropped: a closed window leaves nothing running.
+struct Serving(Option<JoinHandle<()>>);
+
+impl Serving {
+    /// Lets the task finish on its own: it already gave up the window and only ends its connection politely.
+    fn detach(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
+}
+
+type Current<O> = Option<(ConnectionId, Serving, mpsc::Receiver<Progress<O>>)>;
 
 /// Runs a window until a session finishes (`Ok`) or the window closes (`Err`).
 pub(crate) async fn run_window<O: Send + 'static, A>(
@@ -68,13 +87,13 @@ pub(crate) async fn run_window<O: Send + 'static, A>(
                         announcing = None;
                     }
                     Progress::CodeFailed => {
-                        current = None;
+                        release(&mut current);
                         if let Some(reason) = state.code_failed(id, now()) {
                             return Err(reason);
                         }
                     }
                     Progress::Dropped => {
-                        current = None;
+                        release(&mut current);
                         state.dropped(id, now());
                     }
                     Progress::Agreed => state.person_agreed(now()),
@@ -87,11 +106,10 @@ pub(crate) async fn run_window<O: Send + 'static, A>(
             }
             _ = ticker.tick() => {
                 if let Some(reason) = state.tick(now()) {
-                    abort(&mut current);
                     return Err(reason);
                 }
                 if state.status() == WindowStatus::Waiting && current.is_some() {
-                    abort(&mut current);
+                    current = None;
                 }
             }
             incoming = next_incoming(&mut acceptor) => {
@@ -99,7 +117,7 @@ pub(crate) async fn run_window<O: Send + 'static, A>(
                 match state.accept(now()) {
                     Accept::Handle(id) => {
                         let (progress, reports) = mpsc::channel(8);
-                        current = Some((id, serve(link, progress), reports));
+                        current = Some((id, Serving(Some(serve(link, progress))), reports));
                     }
                     Accept::Busy => {
                         tokio::spawn(async move {
@@ -107,7 +125,6 @@ pub(crate) async fn run_window<O: Send + 'static, A>(
                         });
                     }
                     Accept::Closed => {
-                        abort(&mut current);
                         return Err(match state.status() {
                             WindowStatus::Closed(reason) => reason,
                             _ => CloseReason::Cancelled,
@@ -119,9 +136,11 @@ pub(crate) async fn run_window<O: Send + 'static, A>(
     }
 }
 
-fn abort<O>(current: &mut Current<O>) {
-    if let Some((_, handle, _)) = current.take() {
-        handle.abort();
+/// Frees the window from a connection that ended before its code was verified, letting its task finish its
+/// final message (bounded by `LINGER`).
+fn release<O>(current: &mut Current<O>) {
+    if let Some((_, serving, _)) = current.take() {
+        serving.detach();
     }
 }
 

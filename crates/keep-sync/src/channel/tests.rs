@@ -68,6 +68,21 @@ async fn messages_of_any_size_up_to_the_limit_arrive_intact() {
 }
 
 #[tokio::test]
+async fn a_message_spread_over_many_frames_is_received_into_one_buffer_of_its_size() {
+    let ((mut opener, _), (mut joiner, _)) = connected(Purpose::Sync).await;
+    // Several frames, and a length no growth step would land on: a growing buffer would leave copies of the
+    // plaintext behind each time it moved.
+    let message = vec![0x5a; 200_003];
+
+    let (sent, received) = tokio::join!(joiner.send(&message), opener.recv());
+    sent.unwrap();
+    let received = received.unwrap();
+
+    assert_eq!(*received, message);
+    assert_eq!(received.capacity(), message.len());
+}
+
+#[tokio::test]
 async fn a_connection_for_another_window_fails_the_handshake() {
     let (a, b) = duplex(1 << 16);
     let (opener, joiner) = (identity(1), identity(2));
