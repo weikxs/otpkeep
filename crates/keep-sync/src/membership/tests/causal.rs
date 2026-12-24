@@ -844,3 +844,56 @@ fn a_flood_of_puppets_a_removed_device_admits_and_removes_costs_nothing() {
     assert!(state.is_removed(device(3).device_id()));
     assert_eq!(members(&state), ids(&[&device(1), &device(2), &device(4)]));
 }
+
+#[test]
+fn a_join_stopped_by_a_branch_the_kept_witnesses_do_not_show_stays_stopped() {
+    let (origin, [j2, j3, j4]) = four();
+    let removed = device(7);
+    // Device 4 signs e1, then admits device 6 (after e1); then it forks into three branches: two that see
+    // that join and one off e1 that does not. The ids are ground so that the two branches seeing the join
+    // are the lowest, the pair a careless choice would keep.
+    let e1 = join(&device(4), &device(5), 5, &[&j4]);
+    let j_d = join(&device(4), &device(6), 6, &[&e1]);
+    let (f2a, f2b, f3) = (0u32..)
+        .map(|n| {
+            let branch = |kind: MemberKind, logical: u32, parent: &MemberEvent| {
+                let mut stamp = at(7);
+                stamp.logical = logical;
+                sign_causal(&device(4), &GROUP, kind, stamp, &[id(parent)])
+            };
+            let removal_of = |n: u8| MemberKind::Remove {
+                device: device(n).device_id(),
+            };
+            (
+                branch(removal_of(2), 3 * n, &j_d),
+                branch(removal_of(3), 3 * n + 1, &j_d),
+                branch(join_kind(&device(8)), 3 * n + 2, &e1),
+            )
+        })
+        .find(|(a, b, c)| {
+            let lowest = id(a).min(id(b));
+            lowest < id(c) && lowest < id(&j_d) && id(a).max(id(b)) < id(c)
+        })
+        .unwrap();
+    // Device 6 admits device 7, and device 1 removes device 7.
+    let j_x = join(&device(6), &removed, 8, &[&j_d]);
+    let r_x = remove(&device(1), &removed, 9, &[&j_x, &j4]);
+    let events = with(
+        &origin,
+        &[j2, j3, j4],
+        &[&e1, &j_d, &f2a, &f2b, &f3, &j_x, &r_x],
+    );
+
+    let kept = merged(&origin, &events);
+    let state = received(&origin, &events);
+
+    assert!(
+        !state.is_member(device(6).device_id()),
+        "admitted on a fork"
+    );
+    assert!(!state.is_member(removed.device_id()));
+    // A device that receives only the kept events comes to the same answer.
+    let only_kept = membership(&group(&origin, kept.clone()));
+    assert!(!only_kept.is_member(device(6).device_id()));
+    assert!(!only_kept.is_member(removed.device_id()));
+}

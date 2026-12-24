@@ -11,8 +11,8 @@ use super::{GROUP, at, device, group, id, join_kind, root};
 use crate::channel::hello::is_valid_lan_name;
 use crate::identity::DeviceIdentity;
 use crate::membership::{
-    AUTHOR_EVENTS_MAX, EventId, MAX_GROUP_MEMBERS, canonical_events, is_root, membership,
-    root_marker, sign_causal, valid_events,
+    AUTHOR_EVENTS_MAX, EventId, MAX_GROUP_MEMBERS, canonical_events, counting_joins, is_root,
+    membership, root_marker, sign_causal, valid_events,
 };
 
 const SEEDS: u64 = 60;
@@ -101,11 +101,19 @@ fn random_graph(seed: u64, pool: &Pool) -> (MemberEvent, Vec<MemberEvent>) {
         parents.sort_unstable();
         parents.dedup();
         let stamp = at(u64::try_from(step).unwrap() + 3);
-        let event = sign_causal(author, &GROUP, kind, stamp, &parents);
+        let event = sign_causal(author, &GROUP, kind.clone(), stamp, &parents);
         if !matches!(event.kind, MemberKind::Rename { .. }) {
             latest.insert(author.device_id(), id(&event));
         }
         events.push(event);
+        // Now and then the same device forks into several branches at once, off the same parents.
+        if rng.below(8) == 0 {
+            for branch in 1..=rng.below(3) + 1 {
+                let mut stamp = stamp;
+                stamp.logical = u32::try_from(branch).unwrap();
+                events.push(sign_causal(author, &GROUP, kind.clone(), stamp, &parents));
+            }
+        }
     }
     (origin, events)
 }
@@ -291,6 +299,14 @@ fn random_adversarial_graphs_follow_the_rules_in_any_order() {
         // the kept events again keeps all of them.
         let unpruned = membership(&group(&origin, valid.clone()));
         assert_eq!(state.members, unpruned.members, "seed {seed}");
+        // The kept events alone decide every kept join the same way as everything.
+        let kept_ids = ids_of(&kept);
+        let counting_kept = counting_joins(&GROUP, anchor, &kept);
+        let counting_all: BTreeSet<EventId> = counting_joins(&GROUP, anchor, &raw)
+            .intersection(&kept_ids)
+            .copied()
+            .collect();
+        assert_eq!(counting_kept, counting_all, "seed {seed}");
         assert!(state.removed.is_subset(&unpruned.removed), "seed {seed}");
         assert_eq!(canonical_events(&GROUP, anchor, &kept), kept, "seed {seed}");
 

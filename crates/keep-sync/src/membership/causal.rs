@@ -390,6 +390,17 @@ impl<'a> Graph<'a> {
             .collect()
     }
 
+    /// The ids of the joins that count over the whole graph (for checks).
+    #[cfg(test)]
+    pub(crate) fn counting_ids(&self) -> BTreeSet<EventId> {
+        let memo = &mut Memo::default();
+        (0..self.events.len())
+            .filter(|&j| matches!(self.events[j].kind, MemberKind::Join { .. }))
+            .filter(|&j| self.counts(j, Scope::Everything, memo))
+            .map(|j| self.ids[j])
+            .collect()
+    }
+
     /// Every valid event, in canonical order (for checks against a direct reading of the rules).
     #[cfg(test)]
     pub(crate) fn valid(&self) -> Vec<&'a MemberEvent> {
@@ -477,22 +488,32 @@ impl<'a> Graph<'a> {
         self.within_limit(&keep, &pinned, limit)
     }
 
-    /// For a join that does not count, the lowest-id removal or fork of its author that stops it, when none
-    /// that does is kept yet.
+    /// For a join that does not count, the lowest-id removal or conflicting event of its author that stops it,
+    /// when none that does is kept yet: with it, the kept events alone keep the join from counting.
     fn stopper(&self, j: usize, keep: &Bits, memo: &mut Memo) -> Option<usize> {
         if j == 0 || self.counts(j, Scope::Everything, memo) {
             return None;
         }
         let author = self.events[j].author;
-        let stoppers: Vec<usize> = self
+        // A removal of the author that does not see the join stops it; so does one of the author's own events
+        // that neither sees nor is seen by the join (with it, the join itself is a fork). Whenever a fork
+        // stops the join, such an event exists: a fork event in the join's past has a partner the join does
+        // not see either.
+        let removals = self
             .removes
             .get(&author)
             .into_iter()
             .flatten()
             .copied()
-            .chain(self.fork_events(author, Scope::Everything, memo))
-            .filter(|&r| !self.past[r].has(j))
-            .collect();
+            .filter(|&r| !self.past[r].has(j));
+        let forks = self
+            .by_author
+            .get(&author)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&f| self.conflict(f, j));
+        let stoppers: Vec<usize> = removals.chain(forks).collect();
         if stoppers.iter().any(|&r| keep.has(r)) {
             return None;
         }

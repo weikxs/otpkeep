@@ -191,6 +191,16 @@ pub(crate) fn canonical_events_within(
     kept_events(group_id, anchor, events, limit)
 }
 
+/// The ids of the joins that count (for checks).
+#[cfg(test)]
+pub(crate) fn counting_joins(
+    group_id: &[u8; 16],
+    anchor: EventId,
+    events: &[MemberEvent],
+) -> BTreeSet<EventId> {
+    causal::Graph::build(group_id, anchor, events).counting_ids()
+}
+
 /// Every valid event of a causal group, before pruning (for checks against a direct reading of the rules).
 #[cfg(test)]
 pub(crate) fn valid_events(

@@ -273,7 +273,8 @@ fn merge_group(ours: Option<&SyncGroup>, theirs: Option<&SyncGroup>) -> Option<S
     Some(SyncGroup {
         events: merged.events,
         presence: merge_presence(&ours.presence, &theirs.presence),
-        needs_repair: ours.needs_repair || theirs.needs_repair || merged.overflow,
+        // Only our own mark or the merge's own overflow: the other side's mark is just its claim.
+        needs_repair: ours.needs_repair || merged.overflow,
         ..ours.clone()
     })
 }
