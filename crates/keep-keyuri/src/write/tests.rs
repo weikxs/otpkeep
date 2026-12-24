@@ -169,3 +169,35 @@ fn writes_a_steam_period_other_than_thirty() {
         "otpauth://steam/alex?secret=JBSWY3DPEHPK3PXP&period=60"
     );
 }
+
+#[test]
+fn the_link_buffer_is_sized_up_front_for_the_longest_values() {
+    let names = ["", "Example Cloud", "示例银行:alex@example.com/?&#%"];
+    let specs = [
+        (spec(CodeKind::CounterBased, Digest::Sha512, 8), u64::MAX),
+        (
+            spec(CodeKind::TimeBased { period_s: 300 }, Digest::Sha512, 8),
+            0,
+        ),
+        (CodeSpec::steam(300).unwrap(), 0),
+    ];
+    for issuer in names {
+        for account in names {
+            for (spec, counter) in specs {
+                let uri = KeyUri {
+                    secret: SecretKey::from_bytes(vec![0xff; 256]).unwrap(),
+                    ..uri(issuer, account, spec, counter)
+                };
+                let label = super::label(&uri);
+                let secret = keep_passcode::base32::encode(uri.secret.expose());
+
+                let link = write_key_uri(&uri);
+
+                assert!(
+                    link.len() <= super::link_capacity(&label, &secret, &uri.issuer),
+                    "{issuer} / {account}"
+                );
+            }
+        }
+    }
+}

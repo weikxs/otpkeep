@@ -1,5 +1,5 @@
-//! Reading a QR code from a large photo or screenshot. Measured on release builds only (`cargo test --release`);
-//! debug builds are not representative.
+//! Reading a QR code from a large photo or screenshot, and previewing a large import. Measured on release builds
+//! only (`cargo test --release`); debug builds are not representative.
 #![allow(
     clippy::unwrap_used,
     clippy::print_stdout,
@@ -10,7 +10,11 @@ use std::io::Cursor;
 use std::time::{Duration, Instant};
 
 use image::{GrayImage, ImageFormat, Luma};
+use keep_passcode::{CodeSpec, SecretKey};
+use keep_transfer::import::{Candidate, MAX_IMPORT_CANDIDATES, Origin, preview};
 use keep_transfer::qr::decode_qr_image;
+use keep_vault::edit::{NewEntry, add_entry};
+use keep_vault::{DeviceTag, EntryId, Extra, Hlc, VaultDoc};
 use qrcode::{Color, QrCode};
 
 const LINK: &str =
@@ -76,4 +80,100 @@ fn reads_a_code_from_a_12_megapixel_photo_within_a_second() {
 
     println!("12 MP photo: {took:?}");
     assert!(took <= BUDGET, "took {took:?}");
+}
+
+/// Entries in the vault an import is previewed against.
+const VAULT_ENTRIES: usize = 1000;
+/// Previewing the largest import must stay well under a second: it used to compare every candidate with every
+/// entry and every earlier candidate.
+const PREVIEW_BUDGET: Duration = Duration::from_millis(250);
+
+fn secret(n: usize) -> SecretKey {
+    let n = u32::try_from(n).unwrap();
+    SecretKey::from_bytes([n.to_be_bytes(), [7; 4]].concat().repeat(3)).unwrap()
+}
+
+fn vault(entries: usize) -> VaultDoc {
+    let blank = VaultDoc {
+        vault_id: [0; 16],
+        entries: vec![],
+        tombstones: vec![],
+        group: None,
+        device: None,
+        clock: Hlc {
+            wall_ms: 0,
+            logical: 0,
+            device: DeviceTag([0; 8]),
+        },
+        device_tag: DeviceTag([1; 8]),
+        extra: Extra::new(),
+    };
+    let new = NewEntry {
+        title: "Example Cloud".to_owned(),
+        issuer: "Example Cloud".to_owned(),
+        account: "alex@example.com".to_owned(),
+        secret: secret(0),
+        spec: CodeSpec::default(),
+        counter: 0,
+        note: String::new(),
+        tags: Vec::new(),
+        keep_duplicate: false,
+    };
+    let mut doc = add_entry(&blank, new, 1).unwrap().0;
+    let template = doc.entries[0].clone();
+    doc.entries = (0..entries)
+        .map(|n| {
+            let mut entry = template.clone();
+            entry.id = EntryId([u8::try_from(n % 256).unwrap(); 16]);
+            entry.title.value = format!("Example Cloud {n}");
+            entry.key.value.secret = secret(n);
+            entry
+        })
+        .collect();
+    doc
+}
+
+fn candidates(count: usize) -> Vec<Candidate> {
+    (0..count)
+        .map(|n| Candidate {
+            title: format!("Demo Git {n}"),
+            issuer: "Demo Git".to_owned(),
+            account: format!("demo{n}@example.com"),
+            // Every tenth one is already in the vault; the rest are new.
+            secret: secret(if n % 10 == 0 {
+                n % VAULT_ENTRIES
+            } else {
+                n + VAULT_ENTRIES
+            }),
+            spec: CodeSpec::default(),
+            counter: 0,
+            note: String::new(),
+            tags: Vec::new(),
+            origin: Origin::Item(n),
+        })
+        .collect()
+}
+
+#[cfg_attr(
+    debug_assertions,
+    ignore = "timing is only meaningful in release builds"
+)]
+#[test]
+fn previews_the_largest_import_against_a_large_vault_quickly() {
+    let doc = vault(VAULT_ENTRIES);
+    let mut times: Vec<Duration> = (0..RUNS)
+        .map(|_| {
+            let input = candidates(MAX_IMPORT_CANDIDATES);
+            let start = Instant::now();
+            let p = preview(input, &doc);
+            let took = start.elapsed();
+            assert_eq!(p.duplicates.len(), MAX_IMPORT_CANDIDATES / 10);
+            took
+        })
+        .collect();
+    times.sort();
+    let took = times[RUNS / 2];
+
+    println!("preview of {MAX_IMPORT_CANDIDATES} accounts: {took:?}");
+    assert!(took <= PREVIEW_BUDGET, "took {took:?}");
 }

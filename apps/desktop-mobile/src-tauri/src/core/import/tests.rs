@@ -333,3 +333,15 @@ fn nothing_is_staged_before_the_master_password() {
 
     assert_eq!(app.stage_text("anything"), Err(CoreError::NeedsPassword));
 }
+
+#[test]
+fn text_too_long_to_import_at_once_is_refused_with_its_reason() {
+    let dir = temp_dir();
+    let mut app = fresh(dir.path());
+    let text = "#".repeat(keep_transfer::source::MAX_TEXT_BYTES + 1);
+
+    assert_eq!(
+        app.stage_text(&text),
+        Err(CoreError::Invalid("TEXT_TOO_LONG"))
+    );
+}

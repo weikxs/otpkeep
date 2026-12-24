@@ -86,6 +86,9 @@ pub fn read_spec(
 pub fn read_typed_secret(text: &str) -> Result<SecretKey, CoreError> {
     parse_secret(text).map_err(|fault| match fault {
         KeyUriFault::SecretInvalid { at, found } => CoreError::SecretInvalid { at, found },
+        KeyUriFault::ParamOutOfRange { name: "secret", .. } => {
+            CoreError::Invalid("SECRET_TOO_LONG")
+        }
         _ => CoreError::Invalid("SECRET_MISSING"),
     })
 }

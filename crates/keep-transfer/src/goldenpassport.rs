@@ -7,21 +7,36 @@
 //!   layout is read too);
 //! - 0.2.x `.txt` exports are link sheets and are read by `keep_keyuri::read_sheet`.
 //!
-//! Both live in `~/Library/Application Support/GoldenPassport/`. They are opened only after the user agrees.
+//! OTPKeep never looks for these files itself: they are read only when the user picks one.
+//!
+//! A binary plist may refer to one object from many places, and reading it into a tree copies the object at
+//! each place, so a few hundred bytes can expand without bound. Its references are therefore walked first, and
+//! the file is refused when it expands to more than a GoldenPassport file ever holds.
+
+use std::io::Cursor;
 
 use keep_keyuri::{KeyUri, KeyUriFault, parse_key_uri, write_key_uri};
 use keep_passcode::{CodeKind, Digest};
 use plist::{Dictionary, Uid, Value};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::import::{Candidate, Origin};
 
-/// GoldenPassport's data directory, relative to the user's home.
-pub const DATA_DIR_IN_HOME: &str = "Library/Application Support/GoldenPassport";
-/// The 0.1.x data file.
-pub const SECRETS_FILE: &str = "gp.secrets";
-/// The 0.2.x data file.
-pub const ACCOUNTS_FILE: &str = "accounts.json";
+mod expansion;
+
+use expansion::{Expanded, check_expansion};
+
+/// Most plist events (values, plus collection starts and ends) a secrets file may expand to. A file with the
+/// largest import allowed takes about 60 000.
+const MAX_PLIST_EVENTS: u64 = 200_000;
+/// Most bytes of text and data a secrets file may expand to.
+const MAX_PLIST_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+/// The largest secrets file read: one with the largest import allowed takes about 2 MiB.
+pub const MAX_SECRETS_FILE_BYTES: usize = 8 * 1024 * 1024;
+/// Room in a written file for the archive's fixed objects and, for each account, the object markers, the
+/// references to it and its offset.
+const ARCHIVE_FIXED_BYTES: usize = 512;
+const ARCHIVE_BYTES_PER_ACCOUNT: usize = 64;
 
 /// The file is not GoldenPassport data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -29,6 +44,9 @@ pub enum GpError {
     /// Not a format GoldenPassport writes.
     #[error("this is not a GoldenPassport data file")]
     NotRecognized,
+    /// A plist that expands to more than a GoldenPassport file ever holds.
+    #[error("this file is too large to read")]
+    TooLarge,
 }
 
 /// An account whose link could not be read.
@@ -54,13 +72,45 @@ pub struct GpRead {
 ///
 /// # Errors
 ///
-/// Returns [`GpError::NotRecognized`] for anything but a keyed archive of names and links.
+/// Returns [`GpError::NotRecognized`] for anything but a keyed archive of names and links, and
+/// [`GpError::TooLarge`] for a file over [`MAX_SECRETS_FILE_BYTES`] or a plist that expands beyond what such an
+/// archive holds.
 pub fn read_secrets(bytes: &[u8]) -> Result<GpRead, GpError> {
-    let archive =
-        Value::from_reader(std::io::Cursor::new(bytes)).map_err(|_| GpError::NotRecognized)?;
-    let mut pairs = keyed_dictionary(&archive).ok_or(GpError::NotRecognized)?;
+    if bytes.len() > MAX_SECRETS_FILE_BYTES {
+        return Err(GpError::TooLarge);
+    }
+    let limit = Expanded {
+        events: MAX_PLIST_EVENTS,
+        text_bytes: MAX_PLIST_TEXT_BYTES,
+    };
+    check_expansion(bytes, limit)?;
+    let mut archive = Value::from_reader(Cursor::new(bytes)).map_err(|_| GpError::NotRecognized)?;
+    let pairs = keyed_dictionary(&archive);
+    wipe_plist(&mut archive);
+    let mut pairs = pairs.ok_or(GpError::NotRecognized)?;
     pairs.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(read_pairs(pairs))
+}
+
+/// Wipes every text and data value in a plist tree; a GoldenPassport archive holds the links in plain text.
+fn wipe_plist(value: &mut Value) {
+    match value {
+        Value::String(text) => text.zeroize(),
+        Value::Data(data) => data.zeroize(),
+        Value::Array(items) => items.iter_mut().for_each(wipe_plist),
+        Value::Dictionary(entries) => entries.values_mut().for_each(wipe_plist),
+        _ => {}
+    }
+}
+
+/// Wipes every string in a JSON tree; an `accounts.json` holds the links in plain text.
+fn wipe_json(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => text.zeroize(),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(wipe_json),
+        serde_json::Value::Object(entries) => entries.values_mut().for_each(wipe_json),
+        _ => {}
+    }
 }
 
 /// Reads a 0.2.x `accounts.json`, keeping its order.
@@ -69,26 +119,27 @@ pub fn read_secrets(bytes: &[u8]) -> Result<GpRead, GpError> {
 ///
 /// Returns [`GpError::NotRecognized`] for JSON that is not a list of accounts.
 pub fn read_accounts_json(bytes: &[u8]) -> Result<GpRead, GpError> {
-    let json: serde_json::Value =
+    let mut json: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| GpError::NotRecognized)?;
-    let list = match &json {
+    let pairs = json_pairs(&json);
+    wipe_json(&mut json);
+    Ok(read_pairs(pairs.ok_or(GpError::NotRecognized)?))
+}
+
+/// The `{name, url}` pairs of a 0.2.x accounts list, in either layout.
+fn json_pairs(json: &serde_json::Value) -> Option<Vec<(String, Zeroizing<String>)>> {
+    let list = match json {
         serde_json::Value::Array(list) => list,
-        serde_json::Value::Object(object) => match object.get("accounts") {
-            Some(serde_json::Value::Array(list)) => list,
-            _ => return Err(GpError::NotRecognized),
-        },
-        _ => return Err(GpError::NotRecognized),
+        serde_json::Value::Object(object) => object.get("accounts")?.as_array()?,
+        _ => return None,
     };
-    let pairs = list
-        .iter()
+    list.iter()
         .map(|account| {
             let name = account.get("name")?.as_str()?.to_owned();
             let url = Zeroizing::new(account.get("url")?.as_str()?.to_owned());
             Some((name, url))
         })
-        .collect::<Option<Vec<_>>>()
-        .ok_or(GpError::NotRecognized)?;
-    Ok(read_pairs(pairs))
+        .collect()
 }
 
 fn read_pairs(pairs: Vec<(String, Zeroizing<String>)>) -> GpRead {
@@ -205,10 +256,22 @@ pub fn write_secrets(items: &[GpExportItem<'_>]) -> GpExport {
         let name = unique_name(&display_name(item), &pairs);
         pairs.push((name, write_key_uri(item.uri)));
     }
-    let mut bytes = Zeroizing::new(Vec::new());
+    // Sized up front, and the archive tree wiped after use: both hold every link in plain text.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(archive_capacity(&pairs)));
+    let mut archive = keyed_archive(&pairs);
     // Serializing an in-memory value into a Vec cannot fail.
-    let _ = keyed_archive(&pairs).to_writer_binary(&mut *bytes);
+    let _ = archive.to_writer_binary(&mut *bytes);
+    wipe_plist(&mut archive);
     GpExport { bytes, skipped }
+}
+
+/// An upper bound on the size of the written archive: text is stored as UTF-16 at worst, twice its UTF-8 bytes.
+fn archive_capacity(pairs: &[(String, Zeroizing<String>)]) -> usize {
+    pairs
+        .iter()
+        .map(|(name, link)| 2 * (name.len() + link.len()) + ARCHIVE_BYTES_PER_ACCOUNT)
+        .sum::<usize>()
+        + ARCHIVE_FIXED_BYTES
 }
 
 fn gp_incompatibility(uri: &KeyUri) -> Option<GpIncompatible> {
@@ -291,5 +354,7 @@ fn keyed_archive(pairs: &[(String, Zeroizing<String>)]) -> Value {
     Value::Dictionary(archive)
 }
 
+#[cfg(test)]
+pub(crate) mod limit_tests;
 #[cfg(test)]
 mod tests;
