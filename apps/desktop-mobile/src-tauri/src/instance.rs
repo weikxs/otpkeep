@@ -192,10 +192,12 @@ mod imp {
 
     /// Whether `stream` carries the request.
     pub fn asked(mut stream: &UnixStream) -> bool {
+        // A later start writes its byte and closes at once. macOS refuses socket options on a connection its
+        // peer has already closed (`EINVAL`), so the timeout is best effort: without it the read cannot block
+        // anyway, since the byte and the end of the stream are already there.
+        let _ = stream.set_read_timeout(Some(WAIT));
         let mut byte = [0u8; 1];
-        stream.set_read_timeout(Some(WAIT)).is_ok()
-            && stream.read_exact(&mut byte).is_ok()
-            && &byte == REQUEST
+        stream.read_exact(&mut byte).is_ok() && &byte == REQUEST
     }
 
     pub fn serve(listener: UnixListener, app: &AppHandle) {
