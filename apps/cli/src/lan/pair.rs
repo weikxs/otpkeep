@@ -131,7 +131,7 @@ pub(crate) fn pair_open(
     })?;
     match outcome {
         PairOutcome::Paired { peer, result } => {
-            commit(&mut service, &peer, result.doc, &result.overwritten, now())
+            commit(&mut service, &peer, &result.doc, &result.overwritten, now())
         }
         PairOutcome::Closed(reason) => Err(closed(reason)),
         PairOutcome::Stopped(code) => Err(stopped(code)),
@@ -233,7 +233,7 @@ pub(crate) fn pair_join(
         JoinPairOutcome::Paired { peer, result, .. } => commit(
             &mut service,
             &peer,
-            result.doc,
+            &result.doc,
             &result.overwritten,
             (context.now_ms)(),
         ),
