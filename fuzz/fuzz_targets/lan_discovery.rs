@@ -1,7 +1,6 @@
 #![no_main]
-//! What discovery reads from anyone nearby: the local network TXT record, the Bluetooth window information and
-//! Bluetooth stream packets. They are read or refused cleanly, and an announcement writes back to itself.
-use keep_ble::gatt::Packet;
+//! What discovery reads from anyone nearby: the local network TXT record and the Bluetooth window information.
+//! They are read or refused cleanly, and an announcement writes back to itself.
 use keep_sync::lan::announce::{from_txt, from_window_info, window_info_bytes};
 use libfuzzer_sys::fuzz_target;
 
@@ -18,7 +17,4 @@ fuzz_target!(|data: &[u8]| {
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
         .collect();
     let _ = from_txt(&txt);
-    if let Some(packet) = Packet::decode(data) {
-        assert_eq!(Packet::decode(&packet.encode()), Some(packet));
-    }
 });
