@@ -854,7 +854,7 @@ fn a_join_stopped_by_a_branch_the_kept_witnesses_do_not_show_stays_stopped() {
     // are the lowest, the pair a careless choice would keep.
     let e1 = join(&device(4), &device(5), 5, &[&j4]);
     let j_d = join(&device(4), &device(6), 6, &[&e1]);
-    let (f2a, f2b, f3) = (0u32..)
+    let (f2a, f2b, f3) = (0u32..10_000)
         .map(|n| {
             let branch = |kind: MemberKind, logical: u32, parent: &MemberEvent| {
                 let mut stamp = at(7);
