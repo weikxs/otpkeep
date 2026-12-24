@@ -22,8 +22,8 @@
 //! - A member is a device with a counting join, no removal and no fork. A device renames only itself; its
 //!   causally latest valid name counts while it is a member.
 //!
-//! The group keeps what decides the result (see [`Graph::kept`]); what a removed or forked device signed
-//! that decides nothing is not kept, so floods cost nothing.
+//! The group keeps every valid event (see [`Graph::kept`]); storage is bounded by the per-author limit, the
+//! member limit and [`MAX_GROUP_EVENTS`], beyond which the group needs a new pairing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -410,120 +410,45 @@ impl<'a> Graph<'a> {
     /// The events the group keeps, in canonical order, and whether some had to be left out to stay within
     /// `limit` events besides names.
     ///
-    /// Kept, with all their ancestors: the root; every event of a current member; the counting joins on each
-    /// member's admission chain; the first removal of each removed device; each member's latest name; for each
-    /// forked device the lowest-id pair of its events that do not see each other; and, for every kept join
-    /// that does not count, a removal or conflicting event of its author that stops it. Dropping the rest
-    /// changes no result, and keeping the kept set again keeps all of it. The first removals, fork pairs and
-    /// stoppers are pinned: over the limit they stay with their ancestry, and the rest follows in canonical
-    /// order while it fits.
+    /// Every valid event is kept, except names other than each member's latest (names are never parents).
+    /// Over the limit, every removal and every event of a fork stay with their ancestry and the rest follows
+    /// in canonical order while it fits; the caller then marks the group as needing a new pairing. Leaving
+    /// events out that way can only make joins stop counting: removals and forks are all still there, and
+    /// every kept event keeps its whole past.
     pub(crate) fn kept(&self, limit: usize) -> (Vec<&'a MemberEvent>, bool) {
         let len = self.events.len();
         let state = self.membership();
+        let names = self.latest_names();
         let memo = &mut Memo::default();
         let mut keep = Bits::new(len);
-        let add = |keep: &mut Bits, i: usize| {
-            keep.set(i);
-            keep.union(&self.past[i]);
-        };
-        if len > 0 {
-            add(&mut keep, 0);
-        }
-        let names = self.latest_names();
-        for (i, event) in self.events.iter().enumerate() {
-            let wanted = match &event.kind {
-                MemberKind::Rename { .. } => {
-                    state.is_member(event.author) && names.get(&event.author) == Some(&i)
-                }
-                _ => state.is_member(event.author),
-            };
-            if wanted {
-                add(&mut keep, i);
-            }
-        }
-        for device in state.members.keys() {
-            let mut next = self.counting_join(*device, Scope::Everything, memo);
-            while let Some(j) = next.filter(|&j| j != 0) {
-                add(&mut keep, j);
-                next = self.counting_join(self.events[j].author, Scope::Everything, memo);
-            }
-        }
-        // Every removed device keeps its first removal, even one that never counted here: another device may
-        // bring a join of it that counts.
         let mut pinned = Bits::new(len);
-        for removals in self.removes.values() {
-            if let Some(&first) = removals.first() {
-                add(&mut keep, first);
-                add(&mut pinned, first);
+        let pin = |bits: &mut Bits, i: usize| {
+            bits.set(i);
+            bits.union(&self.past[i]);
+        };
+        let authors: Vec<DeviceId> = self.by_author.keys().copied().collect();
+        for author in authors {
+            for f in self.fork_events(author, Scope::Everything, memo) {
+                pin(&mut pinned, f);
             }
         }
-        for (a, b) in self.fork_witnesses(memo) {
-            add(&mut keep, a);
-            add(&mut keep, b);
-            add(&mut pinned, a);
-            add(&mut pinned, b);
-        }
-        loop {
-            let mut grew = false;
-            for j in 0..len {
-                if !keep.has(j) || !matches!(self.events[j].kind, MemberKind::Join { .. }) {
-                    continue;
+        for (i, event) in self.events.iter().enumerate() {
+            match &event.kind {
+                MemberKind::Rename { .. } => {
+                    if state.is_member(event.author) && names.get(&event.author) == Some(&i) {
+                        keep.set(i);
+                    }
                 }
-                if let Some(stop) = self.stopper(j, &keep, memo) {
-                    grew |= !keep.has(stop);
-                    add(&mut keep, stop);
-                    add(&mut pinned, stop);
+                MemberKind::Remove { .. } => {
+                    keep.set(i);
+                    pin(&mut pinned, i);
                 }
-            }
-            if !grew {
-                break;
+                _ => keep.set(i),
             }
         }
-        self.within_limit(&keep, &pinned, limit)
-    }
-
-    /// For a join that does not count, the removal or conflicting event of its author that stops it: the
-    /// lowest-id one already kept, or else the lowest-id one. The caller keeps and pins it, so the kept events
-    /// alone keep the join from counting, even over the event limit.
-    fn stopper(&self, j: usize, keep: &Bits, memo: &mut Memo) -> Option<usize> {
-        if j == 0 || self.counts(j, Scope::Everything, memo) {
-            return None;
+        if len > 0 {
+            pinned.set(0);
         }
-        let author = self.events[j].author;
-        // A removal of the author that does not see the join stops it; so does one of the author's own events
-        // that neither sees nor is seen by the join (with it, the join itself is a fork). Whenever a fork
-        // stops the join, such an event exists: a fork event in the join's past has a partner the join does
-        // not see either.
-        let removals = self
-            .removes
-            .get(&author)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|&r| !self.past[r].has(j));
-        let forks = self
-            .by_author
-            .get(&author)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|&f| self.conflict(f, j));
-        let stoppers: Vec<usize> = removals.chain(forks).collect();
-        let lowest =
-            |candidates: &mut dyn Iterator<Item = usize>| candidates.min_by_key(|&r| self.ids[r]);
-        lowest(&mut stoppers.iter().copied().filter(|&r| keep.has(r)))
-            .or_else(|| lowest(&mut stoppers.iter().copied()))
-    }
-
-    /// The kept events, or over `limit` the `pinned` ones (removals, fork evidence and stoppers, with their
-    /// ancestry: what keeps devices out) and then the rest in canonical order while it fits.
-    fn within_limit(
-        &self,
-        keep: &Bits,
-        pinned: &Bits,
-        limit: usize,
-    ) -> (Vec<&'a MemberEvent>, bool) {
-        let len = self.events.len();
         let is_name = |i: usize| matches!(self.events[i].kind, MemberKind::Rename { .. });
         let without_names = (0..len).filter(|&i| keep.has(i) && !is_name(i)).count();
         if without_names <= limit {
@@ -533,10 +458,7 @@ impl<'a> Graph<'a> {
                 .collect();
             return (kept, false);
         }
-        let mut chosen = pinned.clone();
-        if len > 0 {
-            chosen.set(0);
-        }
+        let mut chosen = pinned;
         let mut count = (0..len).filter(|&i| chosen.has(i)).count();
         for i in 0..len {
             if chosen.has(i) || !keep.has(i) {
@@ -555,25 +477,6 @@ impl<'a> Graph<'a> {
             .map(|i| self.events[i])
             .collect();
         (kept, true)
-    }
-
-    /// For each forked device, the event with the lowest id among its events that do not see another of its
-    /// events, and the lowest-id event it does not see: the same pair in any set that holds them.
-    fn fork_witnesses(&self, memo: &mut Memo) -> Vec<(usize, usize)> {
-        let authors: Vec<DeviceId> = self.by_author.keys().copied().collect();
-        authors
-            .into_iter()
-            .filter_map(|device| {
-                let forks = self.fork_events(device, Scope::Everything, memo);
-                let first = forks.iter().copied().min_by_key(|&e| self.ids[e])?;
-                let second = forks
-                    .iter()
-                    .copied()
-                    .filter(|&f| self.conflict(first, f))
-                    .min_by_key(|&f| self.ids[f])?;
-                Some((first, second))
-            })
-            .collect()
     }
 
     /// Each author's causally latest name; between names neither had seen, the later timestamp, then the

@@ -688,10 +688,6 @@ fn a_flood_from_one_device_cannot_keep_its_removal_out() {
     let kept = merged(&origin, &with_removal);
 
     assert!(kept.contains(&removal));
-    assert!(
-        kept.len() < 20,
-        "what the forked device signed that counts for nothing is not kept"
-    );
     assert!(received(&origin, &with_removal).is_removed(device(3).device_id()));
 }
 
@@ -926,4 +922,46 @@ fn a_removal_of_a_device_that_never_counted_here_is_kept_for_a_join_that_counts_
     );
     assert!(!state.is_member(a.device_id()));
     assert!(state.is_removed(d.device_id()));
+}
+
+/// Device 1 founds the group and admits devices 2 and 3; both admit device 4. Device 1 removes device 2
+/// without seeing device 2's join of device 4. Device 4 then signs on both branches: after its join by device
+/// 2 it admits device 5, after its join by device 3 it admits device 6.
+fn admitted_twice() -> (MemberEvent, Vec<MemberEvent>, Vec<MemberEvent>) {
+    let founder = device(1);
+    let origin = root(&founder, 1);
+    let j_b = join(&founder, &device(2), 2, &[&origin]);
+    let j_c = join(&founder, &device(3), 3, &[&j_b]);
+    let ja1 = join(&device(2), &device(4), 4, &[&j_b]);
+    let s = join(&device(4), &device(5), 5, &[&ja1]);
+    let r_b = remove(&founder, &device(2), 6, &[&j_c]);
+    let ja2 = join(&device(3), &device(4), 7, &[&j_c]);
+    let k = join(&device(4), &device(6), 8, &[&ja2]);
+    let first = vec![origin.clone(), j_b.clone(), j_c.clone(), ja1, s, r_b];
+    let second = vec![origin.clone(), j_b, j_c, ja2, k];
+    (origin, first, second)
+}
+
+#[test]
+fn a_device_admitted_twice_that_signs_on_both_branches_is_forked_after_any_merge() {
+    let (origin, first, second) = admitted_twice();
+    let anchor = Some(id(&origin));
+    let whole: Vec<MemberEvent> = first.iter().chain(&second).cloned().collect();
+
+    let by_stores = merge_events(
+        &GROUP,
+        anchor,
+        &merged(&origin, &first),
+        &merged(&origin, &second),
+    );
+    let by_raw = merged(&origin, &whole);
+
+    for events in [by_stores, by_raw] {
+        let state = membership(&group(&origin, events));
+        assert!(state.is_removed(device(4).device_id()), "device 4 forked");
+        assert!(!state.is_member(device(5).device_id()));
+        assert!(!state.is_member(device(6).device_id()));
+        assert!(state.is_removed(device(2).device_id()));
+        assert!(state.is_member(device(3).device_id()));
+    }
 }

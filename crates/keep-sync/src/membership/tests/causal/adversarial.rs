@@ -128,6 +128,48 @@ fn random_graph(seed: u64, pool: &Pool) -> (MemberEvent, Vec<MemberEvent>) {
             latest.insert(other.device_id(), id(&elsewhere));
             events.extend([j, r, elsewhere]);
         }
+        // Now and then a device is admitted twice, one admitter is removed concurrently, and the device signs on
+        // both branches.
+        if rng.below(12) == 0 {
+            let (b, c, a) = (
+                pool.pick(&mut rng),
+                pool.pick(&mut rng),
+                pool.pick(&mut rng),
+            );
+            let founder = &pool.devices[0];
+            let after = |device: &DeviceIdentity| {
+                latest
+                    .get(&device.device_id())
+                    .copied()
+                    .unwrap_or(id(&origin))
+            };
+            let ja1 = sign_causal(b, &GROUP, join_kind(a), stamp, &[after(b)]);
+            let r_b = sign_causal(
+                founder,
+                &GROUP,
+                MemberKind::Remove {
+                    device: b.device_id(),
+                },
+                stamp,
+                &[after(founder)],
+            );
+            let ja2 = sign_causal(c, &GROUP, join_kind(a), stamp, &[after(c)]);
+            let s = sign_causal(
+                a,
+                &GROUP,
+                join_kind(pool.pick(&mut rng)),
+                stamp,
+                &[id(&ja1)],
+            );
+            let k = sign_causal(
+                a,
+                &GROUP,
+                join_kind(pool.pick(&mut rng)),
+                stamp,
+                &[id(&ja2)],
+            );
+            events.extend([ja1, r_b, ja2, s, k]);
+        }
         // Now and then the same device forks into several branches at once, off the same parents.
         if rng.below(8) == 0 {
             for branch in 1..=rng.below(3) + 1 {
