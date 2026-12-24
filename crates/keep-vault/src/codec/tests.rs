@@ -372,6 +372,7 @@ fn event(kind: MemberKind, author: u8, wall_ms: u64) -> MemberEvent {
         kind,
         author: DeviceId([author; 32]),
         stamp: hlc(wall_ms, 0),
+        parents: Vec::new(),
         signature: [author.wrapping_add(1); 64],
     }
 }
@@ -423,6 +424,8 @@ fn sample_group() -> SyncGroup {
         ]
         .into_iter()
         .collect(),
+        anchor: None,
+        needs_repair: false,
         extra: Extra::default(),
     }
 }
@@ -443,6 +446,34 @@ fn a_sync_group_and_device_keys_survive_encoding_and_decoding() {
     let doc = grouped_doc();
 
     assert_eq!(decode_vault(&encode_vault(&doc)).unwrap(), doc);
+}
+
+#[test]
+fn event_parents_and_the_group_anchor_survive_and_hide_inside_the_kind() {
+    let mut doc = grouped_doc();
+    if let Some(group) = doc.group.as_mut() {
+        group.anchor = Some([0x33; 32]);
+        group.needs_repair = true;
+        group.events[1].parents = vec![[0x44; 32], [0x45; 32]];
+    }
+
+    let decoded = decode_vault(&encode_vault(&doc)).unwrap();
+
+    assert_eq!(decoded, doc);
+    // An older reader sees the parents as an unknown field of the kind, so it keeps the kind as received.
+    let group = doc.group.as_ref().unwrap();
+    let Value::Map(event) = super::group::event_to_value(&group.events[1]) else {
+        panic!("an event is a map");
+    };
+    let kind = &event
+        .iter()
+        .find(|(k, _)| *k == Value::Integer(1.into()))
+        .unwrap()
+        .1;
+    let Value::Map(kind) = kind else {
+        panic!("a kind is a map");
+    };
+    assert!(kind.iter().any(|(k, _)| *k == Value::Integer(9.into())));
 }
 
 #[test]

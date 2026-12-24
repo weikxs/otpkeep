@@ -1,5 +1,8 @@
 /** The sync page's text; error wording follows design/10-reference.md §4.1. */
 
+/** A device name set apart from the text around it, so its characters cannot reorder that text. */
+const isolate = (name: string) => `\u2068${name}\u2069`;
+
 const zh = {
   title: "同步",
   intro: "OTPKeep 只在你身边的设备之间直接同步：通过蓝牙或同一局域网，不经过任何服务器。",
@@ -45,11 +48,13 @@ const zh = {
   inviteHint: "新设备也可以粘贴这个二维码中的邀请文本直接加入，不必输入配对码",
   skipped: (via: string, code: string) => `未使用${via === "bluetooth" ? "蓝牙" : "局域网"}：${codeText(code)}`,
   allowTitle: "请求同步",
-  allowBody: (name: string, fp: string, platform: string) => `${name} · ${fp}（${platform}）请求与本机同步`,
+  allowBody: (fp: string, name: string, platform: string, confirmed: boolean) =>
+    `${fp} · ${isolate(name)}${confirmed ? "" : "（名称未确认）"}（${platform}）请求与本机同步`,
   allow: "允许",
   decline: "拒绝",
   checkTitle: "核对确认码",
-  checkBody: (name: string) => `请确认 ${name} 上显示的确认码与这里一致：`,
+  checkBody: (name: string, confirmed: boolean) =>
+    `请确认 ${isolate(name)}${confirmed ? "" : "（名称未确认）"} 上显示的确认码与这里一致：`,
   same: "一致",
   different: "不一致",
   answerWithin: (s: number) => `${s} 秒内作答`,
@@ -108,6 +113,7 @@ const CODES_ZH: Record<string, string> = {
   NEEDS_PASSWORD: "请先输入主口令",
   CANCELLED: "已取消，本次未生效",
   PROTOCOL: "对方发来了无法识别的内容",
+  REPAIR_NEEDED: "这个同步组由旧版本创建，需要在各设备上离开同步组后重新配对",
   SESSION_RUNNING: "已有一个同步或配对在进行",
   INVALID_NAME: "名称应为 1–32 个字符，首尾不能有空格",
   INVALID_INVITE: "这不是 OTPKeep 的配对邀请",
@@ -170,11 +176,13 @@ const en: SyncStrings = {
   inviteHint: "The new device can also paste the invite in this QR code to join without the pairing code",
   skipped: (via, code) => `${via === "bluetooth" ? "Bluetooth" : "Local network"} not used: ${codeText(code)}`,
   allowTitle: "Sync request",
-  allowBody: (name, fp, platform) => `${name} · ${fp} (${platform}) asks to sync with this device`,
+  allowBody: (fp, name, platform, confirmed) =>
+    `${fp} · ${isolate(name)}${confirmed ? "" : " (name not confirmed)"} (${platform}) asks to sync with this device`,
   allow: "Allow",
   decline: "Decline",
   checkTitle: "Compare the check code",
-  checkBody: (name) => `Make sure ${name} shows the same check code:`,
+  checkBody: (name, confirmed) =>
+    `Make sure ${isolate(name)}${confirmed ? "" : " (name not confirmed)"} shows the same check code:`,
   same: "Same",
   different: "Different",
   answerWithin: (s) => `Answer within ${s}s`,
@@ -231,6 +239,7 @@ const CODES_EN: Record<string, string> = {
   NEEDS_PASSWORD: "Enter the master password first",
   CANCELLED: "Cancelled; nothing was changed",
   PROTOCOL: "The other device sent something unexpected",
+  REPAIR_NEEDED: "This sync group was made by an older version; leave it on the devices and pair them again",
   SESSION_RUNNING: "A sync or pairing is already running",
   INVALID_NAME: "The name must have 1–32 characters without surrounding spaces",
   INVALID_INVITE: "This is not an OTPKeep pairing invite",

@@ -134,7 +134,9 @@ impl Syncer {
                 JoinOutcome::Synced { peer, result } => {
                     (Some(peer), saved("SYNCED", result.doc, result.overwritten))
                 }
-                JoinOutcome::Removed { keep } => (None, saved("REMOVED", *keep, Vec::new())),
+                JoinOutcome::Removed { keep, code } => {
+                    (None, saved(stop_code(code), *keep, Vec::new()))
+                }
                 JoinOutcome::Busy => (None, Ended::Stop("BUSY")),
                 JoinOutcome::WrongCode => (None, Ended::Stop("CODE_WRONG")),
                 JoinOutcome::Unreachable => (None, Ended::Stop("NOT_FOUND")),
@@ -268,6 +270,7 @@ fn joining(kind: SessionKind, announcement: &Announcement) -> SessionView {
         skipped: Vec::new(),
         peer: Some(PeerView {
             name: announcement.lan_name.clone(),
+            name_verified: false,
             fingerprint: String::new(),
             short_fingerprint: announcement.short_fingerprint.clone(),
             platform: "",

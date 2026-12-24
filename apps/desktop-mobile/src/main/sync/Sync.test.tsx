@@ -46,7 +46,7 @@ describe("sync page", () => {
     api.request("我的手机");
 
     const ask = within(await page.findByRole("alertdialog", { name: "请求同步" }));
-    expect(ask.getByText("我的手机 · 9F8E-7D6C-5B4A-3210（iOS）请求与本机同步")).toBeTruthy();
+    expect(ask.getByText("9F8E-7D6C-5B4A-3210 · \u2068我的手机\u2069（iOS）请求与本机同步")).toBeTruthy();
     fireEvent.click(ask.getByText("允许"));
 
     expect((await page.findByRole("status")).textContent).toBe("已与 我的手机 同步，本机现在有 4 个账号");

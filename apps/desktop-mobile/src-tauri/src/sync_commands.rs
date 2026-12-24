@@ -114,7 +114,15 @@ pub fn close_session(syncer: State<'_, Syncer>) {
 }
 
 #[tauri::command]
-pub fn rename_device(name: String, vault: State<'_, AppCore>, app: AppHandle) -> Result<()> {
+pub fn rename_device(
+    name: String,
+    vault: State<'_, AppCore>,
+    syncer: State<'_, Syncer>,
+    app: AppHandle,
+) -> Result<()> {
+    if syncer.is_busy() {
+        return Err(CommandError::code("SESSION_RUNNING"));
+    }
     vault.get().rename_device(name.trim())?;
     let _ = app.emit("vault-changed", ());
     Ok(())
@@ -125,8 +133,12 @@ pub fn rename_device(name: String, vault: State<'_, AppCore>, app: AppHandle) ->
 pub async fn remove_device(
     fingerprint: String,
     vault: State<'_, AppCore>,
+    syncer: State<'_, Syncer>,
     app: AppHandle,
 ) -> Result<()> {
+    if syncer.is_busy() {
+        return Err(CommandError::code("SESSION_RUNNING"));
+    }
     if !confirm(&app, &REMOVE_DEVICE) {
         return Err(CommandError::code("CANCELLED"));
     }

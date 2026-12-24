@@ -424,6 +424,23 @@ impl Syncer {
     }
 
     /// The vault as it is now, for a window that reads it when a connection arrives.
+    /// Saves a pairing's new join before it leaves this device.
+    fn persist_doc(&self) -> keep_sync::flow::pair_open::PersistDoc {
+        let core = Arc::clone(&self.inner.core);
+        Arc::new(move |doc: &VaultDoc| {
+            core.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .save_during_session(doc)
+                .is_ok()
+        })
+    }
+
+    /// Whether a session or window is running: the group may not change meanwhile.
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        self.state().view.session.is_some()
+    }
+
     fn current_doc(&self, fallback: VaultDoc) -> Arc<dyn Fn() -> VaultDoc + Send + Sync> {
         let core = Arc::clone(&self.inner.core);
         Arc::new(move || {

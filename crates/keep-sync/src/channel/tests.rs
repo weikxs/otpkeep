@@ -359,3 +359,36 @@ async fn a_deadline_ends_the_channel_however_steady_the_traffic() {
     ));
     chatter.abort();
 }
+
+#[test]
+fn names_that_could_hide_or_reorder_text_next_to_them_are_refused() {
+    use super::hello::is_valid_lan_name;
+    for good in [
+        "Study Mac",
+        "书房电脑",
+        "Phone \u{2764}\u{FE0F}",
+        "\u{645}\u{643}\u{62A}\u{628}",
+    ] {
+        assert!(is_valid_lan_name(good), "{good}");
+    }
+    for bad in [
+        "",
+        " Mac",
+        "Mac\n",
+        "Mac\u{202E}1234",
+        "Mac\u{2067}x\u{2069}",
+        "\u{200F}Mac",
+        "Ma\u{200B}c",
+        "a\u{200D}b",
+        "\u{FEFF}Mac",
+        "Mac\u{2028}x",
+        "Mac\u{00AD}",
+        "x\u{E0041}",
+        "x\u{3164}",
+    ] {
+        assert!(!is_valid_lan_name(bad), "{bad:?}");
+    }
+    let mut spoofed = hello(&identity(1), "Phone");
+    spoofed.lan_name = "Phone\u{202E}".to_owned();
+    assert!(Hello::decode(&spoofed.encode()).is_err());
+}

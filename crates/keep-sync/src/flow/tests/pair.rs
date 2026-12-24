@@ -12,7 +12,9 @@ use crate::channel::code::Secret;
 use crate::channel::hello::Hello;
 use crate::channel::message::ErrorCode;
 use crate::flow::listen::Listeners;
-use crate::flow::pair_join::{JoinMode, JoinPairOutcome, PairTarget, join_pair};
+use crate::flow::pair_join::{
+    JoinMode, JoinPairOutcome, PairTarget, join_pair, opener_belongs, verified_group,
+};
 use crate::flow::pair_open::{PairOutcome, PairWindow, run_pair_window};
 use crate::flow::sync_join::{JoinOutcome, Joiner, join_sync};
 use crate::flow::sync_open::{OpenerEvent, SyncWindow, WindowOutcome, run_sync_window};
@@ -60,6 +62,7 @@ async fn open_pairing(confirm: bool) -> (VaultDoc, u16, tokio::task::JoinHandle<
         window_random: RANDOM,
         wait_ms: 60_000,
         timers: quick(),
+        persist: Arc::new(|_| true),
     };
     let (events, mut asks) = mpsc::channel(4);
     tokio::spawn(async move {
@@ -347,4 +350,47 @@ async fn a_paired_device_can_then_sync_with_the_device_that_added_it() {
         opened.await.unwrap(),
         WindowOutcome::Synced { .. }
     ));
+}
+
+#[test]
+fn a_joiner_checks_every_event_the_opener_sends_before_trusting_it() {
+    let doc = found_group(&alone(1), Platform::MacOs, "Study Mac", MINUTE_MS).unwrap();
+    let group = doc.group.clone().unwrap();
+    let opener = identity_of(&doc).unwrap();
+    let opener_hello = hello(opener.device_id(), Some(opener.dx_cert()), "Study Mac");
+    let checked = verified_group(group.clone()).unwrap();
+    assert!(opener_belongs(&checked, &opener_hello, opener.dx_public()));
+
+    // A root with a broken signature takes the whole group with it: the opener is no member of anything.
+    let mut forged = group.clone();
+    forged.events[0].signature[0] ^= 1;
+    let checked = verified_group(forged).unwrap();
+    assert!(checked.events.is_empty());
+    assert!(!opener_belongs(&checked, &opener_hello, opener.dx_public()));
+
+    // A group without a root is the old format, which no opener of this version sends.
+    let mut old = group.clone();
+    old.anchor = None;
+    assert!(verified_group(old).is_none());
+
+    // A root by a device the group id is not bound to: someone else's founding, refused.
+    let intruder = crate::identity::DeviceIdentity::from_seeds(&[7; 32], &[8; 32], &group.group_id);
+    let fake_root = crate::membership::sign_causal(
+        &intruder,
+        &group.group_id,
+        keep_vault::MemberKind::Join {
+            device: intruder.device_id(),
+            dx_public: intruder.dx_public(),
+            dx_cert: intruder.dx_cert(),
+            platform: Platform::Linux,
+        },
+        group.events[0].stamp,
+        &[crate::membership::root_marker(&group.group_id)],
+    );
+    let unbound = keep_vault::SyncGroup {
+        anchor: Some(crate::membership::event_id(&group.group_id, &fake_root)),
+        events: vec![fake_root],
+        ..group
+    };
+    assert!(verified_group(unbound).is_none());
 }

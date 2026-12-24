@@ -67,10 +67,13 @@ pub enum WindowOutcome {
         /// What to commit.
         result: Box<Exchanged>,
     },
-    /// A device turned out to be removed: commit `keep`, which only adds membership events.
+    /// A device turned out to be removed (`REMOVED`), or the group needs a new pairing (`REPAIR_NEEDED`):
+    /// commit `keep`, which only adds membership events.
     Removed {
         /// What to commit.
         keep: Box<VaultDoc>,
+        /// `REMOVED` or `REPAIR_NEEDED`.
+        code: ErrorCode,
     },
     /// The window closed without a sync.
     Closed(CloseReason),
@@ -195,7 +198,7 @@ async fn serve(
                 peer,
                 result: Box::new(result),
             },
-            Err(SessionError::Removed { keep }) => WindowOutcome::Removed { keep },
+            Err(SessionError::Removed { keep, code }) => WindowOutcome::Removed { keep, code },
             Err(SessionError::Stopped(code)) => WindowOutcome::Stopped(code),
             Err(SessionError::Lost) => WindowOutcome::Stopped(ErrorCode::Cancelled),
         };

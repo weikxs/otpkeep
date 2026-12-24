@@ -171,6 +171,10 @@ pub(crate) fn stopped(code: keep_sync::channel::message::ErrorCode) -> CliError 
         E::Cancelled => "the session was cancelled or timed out; nothing was changed",
         E::ReadOnly => "the data is read-only",
         E::Protocol => "the other device sent something unexpected",
+        E::RepairNeeded => {
+            "the sync group was made by an older version of OTPKeep; leave it ('otpkeep group leave') \
+             on the devices and pair them again"
+        }
     };
     not_synced(code.as_str(), message)
 }

@@ -1,12 +1,12 @@
 //! `otpkeep pair open` and `otpkeep pair join` (design/06-sync.md §4).
 
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use keep_sync::channel::PROTOCOL_VERSION;
 use keep_sync::channel::hello::Hello;
 use keep_sync::flow::pair_join::{JoinMode, JoinPairOutcome, PairTarget, join_pair};
-use keep_sync::flow::pair_open::{PairOutcome, PairWindow, run_pair_window};
+use keep_sync::flow::pair_open::{PairOutcome, PairWindow, PersistDoc, run_pair_window};
 use keep_sync::flow::sync_open::OpenerEvent;
 use keep_sync::group::{found_group, identity_of};
 use keep_sync::identity::{NewDevice, short_fingerprint};
@@ -15,6 +15,7 @@ use keep_sync::lan::announce::Announcement;
 use keep_sync::lan::interfaces::Eligible;
 use keep_sync::lan::window::{Timers, WINDOW_WAIT_DEFAULT_MS, WindowKind};
 use keep_sync::membership::membership;
+use keep_vault::VaultDoc;
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
@@ -30,6 +31,7 @@ const MINUTE_MS: u64 = 60 * 1000;
 const INVITE_FROM_TERMINAL: &str = "-";
 
 /// Opens a pairing window, founding a sync group first when this device has none.
+#[allow(clippy::too_many_lines, reason = "one window, step by step")]
 pub(crate) fn pair_open(
     context: &mut Context<'_>,
     minutes: Option<u64>,
@@ -60,6 +62,14 @@ pub(crate) fn pair_open(
     let window_random = new_random().map_err(|_| random_failed())?;
     let now = context.now_ms;
     let rt = runtime()?;
+    // A pairing's new join is saved before it leaves this device (see `PairWindow::persist`).
+    let shared = Arc::new(Mutex::new(service));
+    let persist_into = Arc::clone(&shared);
+    let persist: PersistDoc = Arc::new(move |admitted: &VaultDoc| {
+        let mut service = persist_into.lock().unwrap_or_else(PoisonError::into_inner);
+        let merged = keep_sync::merge::merge(service.doc(), admitted, &[]);
+        service.commit_synced(merged, &[]).is_ok()
+    });
     let outcome = rt.block_on(async {
         let opener_hello = hello(&identity, &doc);
         let announcement = Announcement {
@@ -97,6 +107,7 @@ pub(crate) fn pair_open(
             window_random,
             wait_ms,
             timers: Timers::default(),
+            persist,
         };
         let (events, mut asks) = mpsc::channel(4);
         let current_doc = doc.clone();
@@ -129,6 +140,7 @@ pub(crate) fn pair_open(
         }
         session.await.map_err(|_| stopped(keep_sync::channel::message::ErrorCode::Cancelled))
     })?;
+    let mut service = shared.lock().unwrap_or_else(PoisonError::into_inner);
     match outcome {
         PairOutcome::Paired { peer, result } => {
             commit(&mut service, &peer, &result.doc, &result.overwritten, now())

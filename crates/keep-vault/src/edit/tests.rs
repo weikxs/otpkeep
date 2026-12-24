@@ -445,6 +445,8 @@ fn grouped(doc: VaultDoc) -> VaultDoc {
             tag_key: [2; 32],
             events: vec![],
             presence: std::collections::BTreeMap::new(),
+            anchor: None,
+            needs_repair: false,
             extra: Extra::new(),
         }),
         ..doc

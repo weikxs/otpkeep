@@ -220,7 +220,7 @@ fn two_devices_pair_and_then_sync_from_the_command_line() {
     assert_eq!(opened.code, EXIT_OK, "{}{}", opened.out, opened.err);
     assert_eq!(joined.code, EXIT_OK, "{}{}", joined.out, joined.err);
     assert!(
-        joined.out.contains("Synced with Study Mac"),
+        joined.out.contains("\"Study Mac\" (") && !joined.out.contains("not confirmed"),
         "{}",
         joined.out
     );

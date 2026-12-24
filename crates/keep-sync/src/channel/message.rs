@@ -52,6 +52,9 @@ pub enum ErrorCode {
     ReadOnly,
     /// The message was not understood.
     Protocol,
+    /// The sync group was made by an earlier version, or the two devices hold it under different roots: the
+    /// devices must leave it and pair again.
+    RepairNeeded,
 }
 
 const ERROR_CODES: &[(ErrorCode, &str)] = &[
@@ -72,6 +75,7 @@ const ERROR_CODES: &[(ErrorCode, &str)] = &[
     (ErrorCode::Cancelled, "CANCELLED"),
     (ErrorCode::ReadOnly, "READ_ONLY"),
     (ErrorCode::Protocol, "PROTOCOL"),
+    (ErrorCode::RepairNeeded, "REPAIR_NEEDED"),
 ];
 
 impl ErrorCode {
