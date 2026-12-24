@@ -112,6 +112,9 @@ pub async fn join_sync(
         return outcome;
     }
     channel.set_idle_timeout(Some(Duration::from_millis(joiner.timers.data_idle_ms)));
+    channel.set_deadline(Some(
+        tokio::time::Instant::now() + Duration::from_millis(joiner.timers.session_max_ms),
+    ));
     match exchange_as_joiner(&mut channel, doc, joiner.me, peer.device, now_ms()).await {
         Ok(result) => JoinOutcome::Synced {
             peer,

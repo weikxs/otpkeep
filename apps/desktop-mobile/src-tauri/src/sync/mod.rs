@@ -9,7 +9,7 @@ use keep_link::Network;
 use keep_sync::flow::peer::PeerInfo;
 use keep_sync::lan::announce::FoundWindow;
 use keep_vault::history::HistoryField;
-use keep_vault::{DeviceId, EntryId, VaultDoc};
+use keep_vault::{EntryId, VaultDoc};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
@@ -69,7 +69,6 @@ enum Ended {
         code: &'static str,
         doc: Box<VaultDoc>,
         overwritten: Vec<(EntryId, HistoryField, String)>,
-        participants: [DeviceId; 2],
     },
     /// Nothing to save.
     Stop(&'static str),
@@ -80,13 +79,11 @@ fn saved(
     code: &'static str,
     doc: VaultDoc,
     overwritten: Vec<(EntryId, HistoryField, String)>,
-    participants: [DeviceId; 2],
 ) -> Ended {
     Ended::Save {
         code,
         doc: Box::new(doc),
         overwritten,
-        participants,
     }
 }
 
@@ -102,6 +99,9 @@ struct Inner {
     notify: Arc<dyn Notify>,
     clock: Clock,
     state: Mutex<State>,
+    /// Held while a window is being opened, so a second one waits until the first is either running (and can
+    /// be closed) or gone: two windows never listen at once.
+    opening: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -131,6 +131,7 @@ impl Syncer {
                 notify,
                 clock,
                 state: Mutex::new(State::default()),
+                opening: tokio::sync::Mutex::new(()),
             }),
         }
     }
@@ -242,6 +243,11 @@ impl Syncer {
         Ok(generation)
     }
 
+    /// Whether the session `generation` is still the current one (it was not closed meanwhile).
+    fn is_current(&self, generation: u64) -> bool {
+        self.state().generation == generation
+    }
+
     /// Changes the session in progress, unless it is not this one any more.
     fn update(&self, generation: u64, change: impl FnOnce(&mut SessionView)) {
         {
@@ -322,10 +328,9 @@ impl Syncer {
                 code,
                 doc,
                 overwritten,
-                participants,
             } => {
                 let mut core = self.core();
-                match core.commit_session(*doc, &overwritten, &participants) {
+                match core.commit_session(*doc, &overwritten) {
                     Ok(()) => {
                         let count = core.list("").map(|l| l.len()).ok();
                         drop(core);

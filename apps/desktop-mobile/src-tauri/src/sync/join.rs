@@ -126,22 +126,15 @@ impl Syncer {
                 .filter(char::is_ascii_digit)
                 .collect::<String>(),
         );
-        let me = identity.device_id();
         let this = self.clone();
         let task = tokio::spawn(async move {
             let clock = this.inner.clock.clone();
             let outcome = join_sync(&joiner, &window, code, &start.doc, move || clock()).await;
             let (peer, ended) = match outcome {
                 JoinOutcome::Synced { peer, result } => {
-                    let participants = [me, peer.device];
-                    (
-                        Some(peer),
-                        saved("SYNCED", result.doc, result.overwritten, participants),
-                    )
+                    (Some(peer), saved("SYNCED", result.doc, result.overwritten))
                 }
-                JoinOutcome::Removed { keep } => {
-                    (None, saved("REMOVED", *keep, Vec::new(), [me, me]))
-                }
+                JoinOutcome::Removed { keep } => (None, saved("REMOVED", *keep, Vec::new())),
                 JoinOutcome::Busy => (None, Ended::Stop("BUSY")),
                 JoinOutcome::WrongCode => (None, Ended::Stop("CODE_WRONG")),
                 JoinOutcome::Unreachable => (None, Ended::Stop("NOT_FOUND")),
@@ -248,11 +241,7 @@ impl Syncer {
             let (peer, ended) = match outcome {
                 // A replace dropped this device's entries; they were backed up before the session began.
                 JoinPairOutcome::Paired { peer, result, .. } => {
-                    let participants = [me, peer.device];
-                    (
-                        Some(peer),
-                        saved("PAIRED", result.doc, result.overwritten, participants),
-                    )
+                    (Some(peer), saved("PAIRED", result.doc, result.overwritten))
                 }
                 JoinPairOutcome::Busy => (None, Ended::Stop("BUSY")),
                 JoinPairOutcome::WrongCode => (None, Ended::Stop("CODE_WRONG")),

@@ -22,12 +22,13 @@ use keep_vault::{
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::data::{Data, partial};
-use super::{next_stamp, overwritten, share_membership, with_presence};
+use super::{held_by_peer_only_if_seen, next_stamp, overwritten, share_membership, with_presence};
 use crate::channel::MAX_MESSAGE;
 use crate::channel::message::{ErrorCode, Message};
 use crate::channel::noise::Channel;
 use crate::digest::{check_peer_clock, state_digest};
 use crate::housekeeping::dedupe;
+use crate::lan::window::SESSION_MAX_MS;
 use crate::membership::{membership, merge_events};
 use crate::merge::merge;
 
@@ -54,11 +55,13 @@ pub enum SessionError {
 /// What this side commits.
 #[derive(Debug, Clone)]
 pub struct Exchanged {
-    /// The new state.
+    /// The new state. It counts the other device as holding a tombstone only when that device sent it (or was
+    /// already known to hold it): the other side may still fail to save this result.
     pub doc: VaultDoc,
     /// Entries moved to the trash as duplicates (opener only).
     pub deduped: Vec<EntryId>,
-    /// The digest both sides agreed on.
+    /// The digest both sides agreed on: that of the merged state, before the other device was dropped from the
+    /// holders of tombstones it has not been seen to hold (see `doc`).
     pub digest: [u8; 32],
     /// Names and notes the merge replaced, for this side's edit history.
     pub overwritten: Vec<(EntryId, HistoryField, String)>,
@@ -105,6 +108,7 @@ pub async fn exchange_as_opener<S: AsyncRead + AsyncWrite + Unpin>(
     let theirs = expect_digest(channel).await?;
     send(channel, Data::Digest(digest)).await?;
     agree(theirs, digest)?;
+    let doc = held_by_peer_only_if_seen(doc, peer, &ours.tombstones, &received.tombstones);
     Ok(Exchanged {
         overwritten: overwritten(ours, &doc),
         doc,
@@ -126,6 +130,13 @@ pub async fn exchange_as_joiner<S: AsyncRead + AsyncWrite + Unpin>(
     now_ms: u64,
 ) -> Result<Exchanged, SessionError> {
     let participants = [peer, me];
+    // The opener's window bounds its side by `SESSION_MAX`; this bounds the joiner's, unless the caller set a
+    // shorter limit already.
+    if channel.deadline().is_none() {
+        channel.set_deadline(Some(
+            tokio::time::Instant::now() + std::time::Duration::from_millis(SESSION_MAX_MS),
+        ));
+    }
     send(channel, Data::Events(events_of(ours)?)).await?;
     let their_group = expect_events(channel).await?;
     refuse_far_future(
@@ -158,6 +169,7 @@ pub async fn exchange_as_joiner<S: AsyncRead + AsyncWrite + Unpin>(
     send(channel, Data::Digest(digest)).await?;
     let theirs = expect_digest(channel).await?;
     agree(theirs, digest)?;
+    let doc = held_by_peer_only_if_seen(doc, peer, &ours.tombstones, &received.tombstones);
     Ok(Exchanged {
         overwritten: overwritten(ours, &doc),
         doc,

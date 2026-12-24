@@ -125,6 +125,8 @@ pub enum Prompt {
     Confirm(String),
     /// A line of visible text, such as a code shown on another device.
     Text(String),
+    /// A pairing invite pasted at the terminal; it pairs without the code, so it is read without echo.
+    Invite,
 }
 
 /// What the command line needs from its surroundings; tests pass their own.

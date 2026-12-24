@@ -355,8 +355,7 @@ async fn an_edit_made_during_a_session_survives_its_result() {
     .unwrap();
 
     // A session's result computed from the data as it was before the edit.
-    let me = keep_vault::DeviceId([1; 32]);
-    core.commit_session(before, &[], &[me, me]).unwrap();
+    core.commit_session(before, &[]).unwrap();
 
     assert_eq!(titles_of(&core), ["A", "Meanwhile"]);
 }
@@ -379,8 +378,7 @@ async fn a_session_result_ahead_of_the_data_keeps_local_edits_and_counters() {
     core.next_hotp(&token).unwrap();
     // The session's result is stamped later than both, as a peer with a faster clock would make it.
     result.clock.wall_ms += 60_000;
-    let me = keep_vault::DeviceId([1; 32]);
-    core.commit_session(result, &[], &[me, me]).unwrap();
+    core.commit_session(result, &[]).unwrap();
 
     assert!(titles_of(&core).contains(&"Renamed".to_owned()));
     let saved = core.session_start().unwrap().doc;
@@ -467,4 +465,58 @@ async fn replacing_backs_up_entries_in_the_trash_too() {
         backups.iter().any(|name| name.starts_with("pre-pairing-")),
         "{backups:?}"
     );
+}
+
+#[test]
+fn saving_a_session_result_clears_old_tombstones_every_member_holds() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let dir = tempfile::Builder::new()
+        .prefix("app-sync-")
+        .tempdir()
+        .unwrap();
+    let clock = Arc::new(AtomicU64::new(now()));
+    let ticking = Arc::clone(&clock);
+    let mut core = Core::start(
+        Some(VaultPaths::new(dir.path())),
+        Box::new(MemoryKeystore::new()),
+        Arc::new(move || ticking.load(Ordering::SeqCst)),
+        WAIT,
+    );
+    core.session_start().unwrap();
+    core.ensure_group("Demo-Mac").unwrap();
+    let view = core
+        .stage_text("otpauth://totp/Old:a?secret=JBSWY3DPEHPK3PXP")
+        .unwrap();
+    core.commit_staged(
+        &view.token,
+        &Choice {
+            fresh: vec![true],
+            duplicates: Vec::new(),
+        },
+    )
+    .unwrap();
+    let id = core.list("").unwrap()[0].id.clone();
+    core.trash(&id).unwrap();
+    core.purge(&id).unwrap();
+    let me = keep_sync::group::identity_of(&core.session_start().unwrap().doc)
+        .unwrap()
+        .device_id();
+    clock.fetch_add(
+        keep_sync::housekeeping::TOMBSTONE_GRACE_MS + 60_000,
+        Ordering::SeqCst,
+    );
+
+    let unheld = core.session_start().unwrap().doc;
+    assert_eq!(unheld.tombstones.len(), 1);
+    core.commit_session(unheld, &[]).unwrap();
+    assert_eq!(
+        core.session_start().unwrap().doc.tombstones.len(),
+        1,
+        "kept while a member is not known to hold it"
+    );
+    let mut held = core.session_start().unwrap().doc;
+    held.tombstones[0].acked_by = vec![me.0];
+    core.commit_session(held, &[]).unwrap();
+
+    assert!(core.session_start().unwrap().doc.tombstones.is_empty());
 }

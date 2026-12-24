@@ -9,7 +9,7 @@ use keep_sync::housekeeping::prune_settled_tombstones;
 use keep_sync::identity::{DeviceIdentity, short_fingerprint};
 use keep_sync::merge::merge;
 use keep_vault::history::HistoryField;
-use keep_vault::{DeviceId, EntryId, Platform, VaultDoc};
+use keep_vault::{EntryId, Platform, VaultDoc};
 use serde::Serialize;
 
 use super::{Core, CoreError, Vault};
@@ -165,17 +165,17 @@ impl Core {
         &mut self,
         doc: VaultDoc,
         overwritten: &[(EntryId, HistoryField, String)],
-        participants: &[DeviceId],
     ) -> Result<(), CoreError> {
         let base = self.session_base.take();
         let now = (self.clock)();
         let service = self.writable()?;
         let current = service.doc();
-        // The result goes first: it carries the group and this device's keys a pairing has just made.
+        // The result goes first: it carries the group and this device's keys a pairing has just made. No device
+        // is newly recorded as holding a tombstone here: the session already recorded what it could confirm.
         let doc = if base == Some(current.clock) {
             doc
         } else {
-            merge(&doc, current, participants)
+            merge(&doc, current, &[])
         };
         // Last, so a merge with the current data cannot bring a cleared tombstone back.
         let doc = prune_settled_tombstones(&doc, now);

@@ -19,6 +19,8 @@ const KIND_DONE: u64 = 4;
 const KIND_DIGEST: u64 = 5;
 const KIND_CERTIFICATE: u64 = 6;
 const SUMMARY_ITEM: usize = 16 + 32;
+/// Bytes a message needs besides its body: the map header, two keys, the kind and the body's length prefix.
+const ENVELOPE: usize = 16;
 
 /// One data-phase message.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,7 +45,7 @@ impl Data {
     pub fn encode(&self) -> Zeroizing<Vec<u8>> {
         let int = |n: u64| Value::Integer(n.into());
         let (kind, body) = match self {
-            Self::Events(doc) => (KIND_EVENTS, Some(Value::Bytes(encode_vault(doc).to_vec()))),
+            Self::Events(doc) => (KIND_EVENTS, Some(Value::Bytes(owned(encode_vault(doc))))),
             Self::Summary(items) => {
                 let mut flat = Vec::with_capacity(items.len() * SUMMARY_ITEM);
                 for (id, hash) in items {
@@ -52,15 +54,22 @@ impl Data {
                 }
                 (KIND_SUMMARY, Some(Value::Bytes(flat)))
             }
-            Self::Entries(doc) => (KIND_ENTRIES, Some(Value::Bytes(encode_vault(doc).to_vec()))),
+            Self::Entries(doc) => (KIND_ENTRIES, Some(Value::Bytes(owned(encode_vault(doc))))),
             Self::Done => (KIND_DONE, None),
             Self::Digest(digest) => (KIND_DIGEST, Some(Value::Bytes(digest.to_vec()))),
             Self::Certificate(cert) => (KIND_CERTIFICATE, Some(Value::Bytes(cert.to_vec()))),
         };
         let mut pairs = vec![(int(KEY_KIND), int(kind))];
         pairs.extend(body.map(|b| (int(KEY_BODY), b)));
+        let body_len = pairs.iter().map(|(_, v)| match v {
+            Value::Bytes(b) => b.len(),
+            _ => 0,
+        });
+        // The map, two small keys, a kind and the body's length prefix fit in this much.
+        let capacity = body_len.sum::<usize>() + ENVELOPE;
         let value = Wiped(Value::Map(pairs));
-        let mut bytes = Zeroizing::new(Vec::new());
+        // Reserved up front, so the encoding never moves and leaves no copy behind.
+        let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
         // Serializing an in-memory value into a Vec cannot fail.
         let _ = ciborium::ser::into_writer(&value.0, &mut *bytes);
         bytes
@@ -112,6 +121,11 @@ impl Data {
             _ => None,
         }
     }
+}
+
+/// The bytes, moved out of their wiping wrapper rather than copied; the caller wipes them (here: [`Wiped`]).
+fn owned(mut bytes: Zeroizing<Vec<u8>>) -> Vec<u8> {
+    std::mem::take(&mut *bytes)
 }
 
 /// A CBOR value whose byte and text strings are wiped when it is dropped.

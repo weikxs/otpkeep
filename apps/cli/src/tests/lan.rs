@@ -375,10 +375,10 @@ fn a_removed_device_leaves_the_device_list() {
 #[test]
 fn with_invite_dash_the_invite_is_pasted_at_the_terminal_not_passed_as_an_argument() {
     let phone = Device::new(false);
-    let asked = Mutex::new(Vec::new());
+    let asked = Mutex::new(0);
     let answer = |prompt: Prompt| match prompt {
-        Prompt::Text(question) => {
-            asked.lock().unwrap().push(question);
+        Prompt::Invite => {
+            *asked.lock().unwrap() += 1;
             Some("  not an invite \n".to_owned())
         }
         _ => None,
@@ -391,9 +391,11 @@ fn with_invite_dash_the_invite_is_pasted_at_the_terminal_not_passed_as_an_argume
         &Shared::default(),
     );
 
-    let asked = asked.lock().unwrap();
-    assert_eq!(asked.len(), 1, "{asked:?}");
-    assert!(asked[0].contains("invite"), "{asked:?}");
+    assert_eq!(
+        *asked.lock().unwrap(),
+        1,
+        "the invite is asked for, without echo"
+    );
     assert_ne!(result.code, EXIT_OK);
     assert!(result.out.contains("INVALID_INVITE"), "{}", result.out);
     assert!(!result.out.contains("Warning"), "{}", result.out);

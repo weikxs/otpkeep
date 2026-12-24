@@ -1,6 +1,6 @@
 use ciborium::Value;
 
-use super::{Data, wipe};
+use super::{Data, ENVELOPE, wipe};
 
 #[test]
 fn every_message_kind_reads_back_as_written() {
@@ -47,4 +47,20 @@ fn wiping_a_decoded_value_clears_every_string_inside_it() {
         items[1],
         Value::Tag(24, Box::new(Value::Text(String::new())))
     );
+}
+
+#[test]
+fn a_message_is_encoded_into_a_buffer_reserved_for_it() {
+    for message in [Data::Digest([3; 32]), Data::Certificate([5; 64])] {
+        let bytes = message.encode();
+
+        // A buffer that grew while encoding would have moved, leaving copies behind, and would be about
+        // twice as large as needed.
+        assert!(
+            bytes.capacity() - bytes.len() <= ENVELOPE,
+            "{} of {}",
+            bytes.len(),
+            bytes.capacity()
+        );
+    }
 }

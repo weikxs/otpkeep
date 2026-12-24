@@ -88,6 +88,7 @@ pub struct Channel<S> {
     remote_static: [u8; 32],
     received: usize,
     idle: Option<std::time::Duration>,
+    deadline: Option<tokio::time::Instant>,
 }
 
 /// Runs the opener's side of the handshake on an accepted connection. Returns the channel and the joiner's
@@ -197,6 +198,7 @@ fn finish<S>(stream: S, state: HandshakeState) -> Result<Channel<S>, ChannelErro
         remote_static,
         received: 0,
         idle: None,
+        deadline: None,
     })
 }
 
@@ -262,12 +264,33 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         self.idle = idle;
     }
 
+    /// From now on, sending or receiving after `deadline` fails with [`ChannelError::TimedOut`], however steady
+    /// the traffic (`SESSION_MAX`).
+    pub fn set_deadline(&mut self, deadline: Option<tokio::time::Instant>) {
+        self.deadline = deadline;
+    }
+
+    /// The deadline set with [`Channel::set_deadline`].
+    #[must_use]
+    pub fn deadline(&self) -> Option<tokio::time::Instant> {
+        self.deadline
+    }
+
     /// Sends one message of at most [`MAX_MESSAGE`] bytes.
     ///
     /// # Errors
     ///
     /// Returns [`ChannelError::TooLarge`] or a connection error.
     pub async fn send(&mut self, message: &[u8]) -> Result<(), ChannelError> {
+        match self.deadline {
+            Some(deadline) => tokio::time::timeout_at(deadline, self.send_frames(message))
+                .await
+                .map_err(|_| ChannelError::TimedOut)?,
+            None => self.send_frames(message).await,
+        }
+    }
+
+    async fn send_frames(&mut self, message: &[u8]) -> Result<(), ChannelError> {
         if message.len() > MAX_MESSAGE {
             return Err(ChannelError::TooLarge);
         }
@@ -317,8 +340,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     }
 
     async fn decrypt_frame(&mut self) -> Result<Zeroizing<Vec<u8>>, ChannelError> {
-        let frame = match self.idle {
-            Some(idle) => tokio::time::timeout(idle, read_frame(&mut self.stream))
+        let idle_until = self.idle.map(|idle| tokio::time::Instant::now() + idle);
+        let until = idle_until.into_iter().chain(self.deadline).min();
+        let frame = match until {
+            Some(until) => tokio::time::timeout_at(until, read_frame(&mut self.stream))
                 .await
                 .map_err(|_| ChannelError::TimedOut)??,
             None => read_frame(&mut self.stream).await?,

@@ -273,9 +273,9 @@ fn found_target(
     Ok(keep_link::device::target_with_code(window, &typed))
 }
 
-/// What `--invite` reads as the invite: with `-`, the invite is pasted at the terminal, where it stays out of
-/// the process list and the shell history; any other value is the invite itself, which works but is warned
-/// about.
+/// What `--invite` reads as the invite: with `-`, the invite is pasted at the terminal without echo, where it
+/// stays out of the screen, the process list and the shell history; any other value is the invite itself,
+/// which works but is warned about.
 fn read_invite(
     context: &Context<'_>,
     given: &str,
@@ -289,9 +289,7 @@ fn read_invite(
         );
         return Ok(Zeroizing::new(given.to_owned()));
     }
-    let pasted = Zeroizing::new(
-        (context.prompt)(Prompt::Text("Paste the invite:".to_owned())).ok_or_else(cancelled)?,
-    );
+    let pasted = Zeroizing::new((context.prompt)(Prompt::Invite).ok_or_else(cancelled)?);
     Ok(Zeroizing::new(pasted.trim().to_owned()))
 }
 

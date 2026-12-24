@@ -25,6 +25,7 @@ impl Syncer {
     ///
     /// Returns [`SyncError`], for example `NOT_IN_GROUP`, `SESSION_RUNNING` or `NO_ELIGIBLE_INTERFACE`.
     pub async fn open_sync_window(&self, minutes: Option<u64>) -> Result<(), SyncError> {
+        let _opening = self.inner.opening.lock().await;
         self.finish_closing().await;
         let start = self.core().session_start()?;
         let identity = start.identity.ok_or(SyncError("NOT_IN_GROUP"))?;
@@ -56,6 +57,10 @@ impl Syncer {
                 return Err(error.into());
             }
         };
+        if !self.is_current(generation) {
+            // Closed while the transports were opening: they close here, before another window may open.
+            return Err(SyncError("CANCELLED"));
+        }
         let skipped = skipped_views(&opened.skipped);
         self.update(generation, |s| s.skipped = skipped);
         let window = SyncWindow {
@@ -70,7 +75,6 @@ impl Syncer {
         let (events, asks) = mpsc::channel(4);
         let current = self.current_doc(start.doc);
         let wall = self.inner.clock.clone();
-        let me = identity.device_id();
         let this = self.clone();
         // The window runs inside this one task, so closing it (aborting the task) drops the listeners, the
         // announcements and the code at once.
@@ -81,15 +85,9 @@ impl Syncer {
             );
             let (peer, ended) = match outcome {
                 WindowOutcome::Synced { peer, result } => {
-                    let participants = [me, peer.device];
-                    (
-                        Some(peer),
-                        saved("SYNCED", result.doc, result.overwritten, participants),
-                    )
+                    (Some(peer), saved("SYNCED", result.doc, result.overwritten))
                 }
-                WindowOutcome::Removed { keep } => {
-                    (last_peer, saved("REMOVED", *keep, Vec::new(), [me, me]))
-                }
+                WindowOutcome::Removed { keep } => (last_peer, saved("REMOVED", *keep, Vec::new())),
                 WindowOutcome::Closed(reason) => (last_peer, Ended::Stop(close_code(reason))),
                 WindowOutcome::Stopped(code) => (last_peer, Ended::Stop(stop_code(code))),
             };
@@ -110,6 +108,7 @@ impl Syncer {
         name: Option<&str>,
         minutes: Option<u64>,
     ) -> Result<(), SyncError> {
+        let _opening = self.inner.opening.lock().await;
         self.finish_closing().await;
         if self.state().view.session.is_some() {
             return Err(SyncError("SESSION_RUNNING"));
@@ -147,13 +146,23 @@ impl Syncer {
                 return Err(error.into());
             }
         };
+        if !self.is_current(generation) {
+            // Closed while the transports were opening: they close here, before another window may open.
+            return Err(SyncError("CANCELLED"));
+        }
         let invite_svg = opened.lan.as_ref().and_then(|(addrs, port)| {
             let text = invite_text(addrs, *port, &announcement, &secret);
             qr_svg(&text, QrEcc::Medium).ok()
         });
         let skipped = skipped_views(&opened.skipped);
         let has_invite = invite_svg.is_some();
-        self.state().invite = invite_svg;
+        {
+            // Only for this window: a window closed meanwhile must not leave its invite behind.
+            let mut state = self.state();
+            if state.generation == generation {
+                state.invite = invite_svg;
+            }
+        }
         self.update(generation, |s| {
             s.skipped = skipped;
             s.has_invite = has_invite;
@@ -171,7 +180,6 @@ impl Syncer {
         let (events, asks) = mpsc::channel(4);
         let current = self.current_doc(start.doc);
         let wall = self.inner.clock.clone();
-        let me = identity.device_id();
         let this = self.clone();
         // As for a sync window: one task, so closing it tears everything down at once.
         let task = tokio::spawn(async move {
@@ -181,11 +189,7 @@ impl Syncer {
             );
             let (peer, ended) = match outcome {
                 PairOutcome::Paired { peer, result } => {
-                    let participants = [me, peer.device];
-                    (
-                        Some(peer),
-                        saved("PAIRED", result.doc, result.overwritten, participants),
-                    )
+                    (Some(peer), saved("PAIRED", result.doc, result.overwritten))
                 }
                 PairOutcome::Closed(reason) => (last_peer, Ended::Stop(close_code(reason))),
                 PairOutcome::Stopped(code) => (last_peer, Ended::Stop(stop_code(code))),

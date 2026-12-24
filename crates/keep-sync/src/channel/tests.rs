@@ -328,3 +328,34 @@ async fn a_silent_peer_times_out_when_an_idle_limit_is_set() {
 
     assert!(matches!(opener.recv().await, Err(ChannelError::TimedOut)));
 }
+
+#[tokio::test]
+async fn a_deadline_ends_the_channel_however_steady_the_traffic() {
+    use std::time::Duration;
+    let ((mut opener, _), (mut joiner, _)) = connected(Purpose::Sync).await;
+    let started = tokio::time::Instant::now();
+    opener.set_idle_timeout(Some(Duration::from_secs(5)));
+    opener.set_deadline(Some(started + Duration::from_millis(300)));
+    let chatter = tokio::spawn(async move {
+        loop {
+            if joiner.send(b"still here").await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+
+    let stopped = loop {
+        if let Err(error) = opener.recv().await {
+            break error;
+        }
+    };
+
+    assert!(matches!(stopped, ChannelError::TimedOut), "{stopped:?}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(matches!(
+        opener.send(b"too late").await,
+        Err(ChannelError::TimedOut)
+    ));
+    chatter.abort();
+}
