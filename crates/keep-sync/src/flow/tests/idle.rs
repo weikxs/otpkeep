@@ -121,11 +121,11 @@ async fn sync_with_writes_apart(delay: Duration) -> (WindowOutcome, Option<JoinO
             armed: Arc::clone(&armed),
         }),
     };
-    let opener = identity(1);
+    let host = identity(1);
     let window = SyncWindow {
-        me: opener.device_id(),
-        exchange: opener.exchange_secret().clone(),
-        hello: hello(&opener, "Study Mac"),
+        me: host.device_id(),
+        exchange: host.exchange_secret().clone(),
+        hello: hello(&host, "Study Mac"),
         code: Zeroizing::new(CODE.to_owned()),
         window_random: RANDOM,
         wait_ms: 60_000,
@@ -147,7 +147,7 @@ async fn sync_with_writes_apart(delay: Duration) -> (WindowOutcome, Option<JoinO
     });
     let (a, _) = add(&member_doc(1, &group()), "On the Mac", 1, MINUTE_MS);
     let current = Arc::new(move || a.clone());
-    let opened = tokio::spawn(run_sync_window(
+    let window_task = tokio::spawn(run_sync_window(
         window,
         acceptor,
         (),
@@ -156,7 +156,7 @@ async fn sync_with_writes_apart(delay: Duration) -> (WindowOutcome, Option<JoinO
         events,
     ));
     let joiner_device = identity(2);
-    let joiner = Joiner {
+    let joining_side = Joiner {
         me: joiner_device.device_id(),
         exchange: joiner_device.exchange_secret().clone(),
         hello: hello(&joiner_device, "Phone"),
@@ -173,9 +173,9 @@ async fn sync_with_writes_apart(delay: Duration) -> (WindowOutcome, Option<JoinO
         },
         route: radio,
     };
-    let joining = tokio::spawn(async move {
+    let join_task = tokio::spawn(async move {
         join_sync(
-            &joiner,
+            &joining_side,
             &found,
             Zeroizing::new(CODE.to_owned()),
             &member_doc(2, &group()),
@@ -184,15 +184,15 @@ async fn sync_with_writes_apart(delay: Duration) -> (WindowOutcome, Option<JoinO
         .await
     });
     let limit = Duration::from_millis(timers().session_max_ms);
-    let opened = tokio::time::timeout(limit, opened)
+    let window_outcome = tokio::time::timeout(limit, window_task)
         .await
         .expect("the window outlived SESSION_MAX")
         .unwrap();
-    let joined = tokio::time::timeout(Duration::from_secs(5), joining)
+    let join_outcome = tokio::time::timeout(Duration::from_secs(5), join_task)
         .await
         .ok()
         .map(Result::unwrap);
-    (opened, joined)
+    (window_outcome, join_outcome)
 }
 
 #[tokio::test]
@@ -216,7 +216,7 @@ async fn an_exchange_longer_than_data_idle_with_steady_traffic_completes() {
 async fn a_peer_that_goes_silent_in_the_data_phase_still_times_out() {
     let started = tokio::time::Instant::now();
 
-    let (opened, _) = sync_with_writes_apart(Duration::from_secs(60)).await;
+    let (opened, _) = sync_with_writes_apart(Duration::from_mins(1)).await;
 
     assert!(matches!(opened, WindowOutcome::Stopped(_)), "{opened:?}");
     assert!(
