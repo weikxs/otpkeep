@@ -14,12 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   OTPKeep runs: the app does not fork, does not take the origin of untrusted URLs, and is built on stable
   Rust without the AVX-512 backend.
 - Imports are hardened against hostile files, pastes and pictures: a GoldenPassport `.secrets` file whose
-  shared objects would expand without bound is refused; links longer than 8 KiB or with more than 32
-  parameters, secrets longer than 256 bytes, pasted text over 4 MiB and imports of more than 10 000 accounts
-  are refused with a reason; pictures are limited to 16 megapixels and their decoded memory is checked before
-  decoding; previewing a large import no longer compares every account with every other; the QR reader no
-  longer stops or stalls on certain crafted pictures; and more copies of links, secrets and picture pixels are
-  wiped from memory after use.
+  shared objects would expand without bound is refused; links longer than 16 KiB, with more than 32
+  parameters or with names over 1 KiB (so every link OTPKeep writes can be read back), secrets longer than
+  256 bytes, pasted text over 4 MiB and imports of more than 10 000 accounts are refused with a reason;
+  pictures are limited to 16 megapixels and their decoded memory is checked before decoding; previewing a
+  large import no longer compares every account with every other; the QR reader no longer stops or stalls on
+  certain crafted pictures; and more copies of links, secrets and picture pixels are wiped from memory after
+  use.
 
 ## [0.2.1] - 2026-10-28
 

@@ -19,7 +19,13 @@ const STEAM: &str = "steam";
 const FULL_WIDTH_COLON: char = '\u{ff1a}';
 const ENCODED_COLON: &str = "%3a";
 /// The longest text read as one link. Real links are a few hundred bytes; a QR code holds at most about 3 KiB.
-pub const MAX_LINK_BYTES: usize = 8 * 1024;
+/// Every link OTPKeep writes is shorter (see [`MAX_NAME_BYTES`]), so whatever it exports it can read back.
+pub const MAX_LINK_BYTES: usize = 16 * 1024;
+/// The longest service or account name in a link, after percent-decoding: 256 characters (OTPKeep's own name
+/// limit) of up to four bytes each. With the longest secret, the canonical link of any account that parses is at
+/// most `513 + 9 * MAX_NAME_BYTES` bytes (each name percent-encoded at most three times its size, the service
+/// name written twice), well under [`MAX_LINK_BYTES`].
+pub const MAX_NAME_BYTES: usize = 1024;
 /// The most query parameters one link may have. Real links have up to about eight.
 pub const MAX_LINK_PARAMS: usize = 32;
 
@@ -41,7 +47,8 @@ pub struct ParsedKeyUri {
 /// # Errors
 ///
 /// Returns the [`KeyUriFault`] that makes the link unusable; a text longer than [`MAX_LINK_BYTES`] or with more
-/// than [`MAX_LINK_PARAMS`] parameters is [`KeyUriFault::ParamOutOfRange`] for `link` or `parameters`.
+/// than [`MAX_LINK_PARAMS`] parameters, or with a name longer than [`MAX_NAME_BYTES`], is
+/// [`KeyUriFault::ParamOutOfRange`] for `link`, `parameters`, `issuer` or `account`.
 pub fn parse_key_uri(text: &str) -> Result<ParsedKeyUri, KeyUriFault> {
     if text.len() > MAX_LINK_BYTES {
         return Err(out_of_range("link", &format!("{} bytes", text.len())));
@@ -52,6 +59,8 @@ pub fn parse_key_uri(text: &str) -> Result<ParsedKeyUri, KeyUriFault> {
     let params = Params::read(query, &mut notes)?;
     let (label_issuer, account) = split_label(label);
     let issuer = choose_issuer(params.get("issuer"), label_issuer, &mut notes);
+    check_name_length("issuer", &issuer)?;
+    check_name_length("account", &account)?;
 
     let secret = read_secret(params.get("secret"))?;
     let (spec, counter) = read_spec(kind_text, &params, &issuer, &mut notes)?;
@@ -69,6 +78,14 @@ pub fn parse_key_uri(text: &str) -> Result<ParsedKeyUri, KeyUriFault> {
         },
         notes,
     })
+}
+
+/// Refuses a name longer than [`MAX_NAME_BYTES`], so the link written for the account stays readable.
+fn check_name_length(name: &'static str, value: &str) -> Result<(), KeyUriFault> {
+    if value.len() > MAX_NAME_BYTES {
+        return Err(out_of_range(name, &format!("{} bytes", value.len())));
+    }
+    Ok(())
 }
 
 /// Splits a trimmed link into kind, raw label and raw query; the fragment is dropped.
