@@ -10,7 +10,8 @@ COVER_MIN := 80
 # The app crate is the Tauri shell; its logic lives in the core crates.
 COVER_EXCLUDE := --exclude otpkeep-app
 
-.PHONY: all build ui ui-install test test-rust test-ui cover fmt fmt-check clippy deny audit privacy sim lan-smoke \
+.PHONY: all build ui ui-install test test-rust test-ui cover fmt fmt-check clippy deny audit audit-ui vendored privacy \
+        sim lan-smoke \
         check perf fuzz e2e hooks app clean
 
 all: check
@@ -51,13 +52,24 @@ clippy: ui
 deny:
 	cargo deny check
 
+# The fuzz workspace has its own lockfile; it is audited too.
 audit:
 	cargo audit --ignore RUSTSEC-2026-0620
+	cargo audit --ignore RUSTSEC-2026-0620 --file fuzz/Cargo.lock
+
+# Advisories for the UI's runtime dependencies (reads the lockfile only). To accept an advisory on purpose,
+# list its GHSA id under auditConfig.ignoreGhsas in $(UI_DIR)/pnpm-workspace.yaml, with the reason.
+audit-ui:
+	cd $(UI_DIR) && pnpm audit --prod
+
+# Vendored crates are path patches that cargo audit skips; this tracks them by hand (see the script).
+vendored:
+	scripts/check-vendored.sh
 
 privacy:
 	scripts/check-privacy.sh
 
-check: privacy fmt-check clippy test cover deny audit perf
+check: privacy fmt-check clippy test cover deny audit audit-ui vendored perf
 	$(MAKE) sim SIM_SEEDS=300
 
 # Performance gates, measured on release builds (PRD FR-3.10: search within 16 ms for 1000 entries).
