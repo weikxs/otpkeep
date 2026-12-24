@@ -100,12 +100,18 @@ pub fn read_backup(bytes: &[u8], password: &str) -> Result<Vec<Candidate>, Backu
         _ => BackupError::Damaged,
     })?;
     let doc = decode_vault(&plaintext).map_err(|_| BackupError::Damaged)?;
-    Ok(doc
-        .entries
+    Ok(candidates(&doc.entries))
+}
+
+/// Import candidates for the entries of a backup, for example one this device made before a pairing and read
+/// with [`keep_vault::service::VaultService::read_own_backup`].
+#[must_use]
+pub fn candidates(entries: &[Entry]) -> Vec<Candidate> {
+    entries
         .iter()
         .enumerate()
         .map(|(index, e)| candidate(e, index))
-        .collect())
+        .collect()
 }
 
 fn candidate(entry: &Entry, index: usize) -> Candidate {

@@ -158,8 +158,12 @@ pub fn decode_local(bytes: &[u8]) -> Result<LocalDoc, DecodeError> {
 fn decode(value: &mut Value) -> Result<LocalDoc, DecodeError> {
     const NAME: &str = "local";
     let mut map = MapReader::take(value, NAME)?;
-    let Value::Array(mut records) = map.required(KEY_RECORDS, "local.history")? else {
-        return Err(DecodeError::Invalid("local.history"));
+    let mut records = match map.required(KEY_RECORDS, "local.history")? {
+        Value::Array(records) => records,
+        mut other => {
+            wipe(&mut other);
+            return Err(DecodeError::Invalid("local.history"));
+        }
     };
     let history = decode_items(&mut records, decode_version)?;
     Ok(LocalDoc {

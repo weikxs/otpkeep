@@ -419,33 +419,3 @@ fn a_file_of_another_kind_under_the_same_key_is_not_opened_as_the_vault() {
         );
     }
 }
-
-#[test]
-fn a_restored_vault_drops_the_damaged_copy_once_it_saves() {
-    let dir = test_dir();
-    let paths = VaultPaths::new(dir.path());
-    let keystore = MemoryKeystore::new();
-    let mut open = create_vault(&paths, &keystore, WAIT).unwrap();
-    open.save(with_clock(open.doc(), 1)).unwrap();
-    drop(open);
-    fs::write(paths.vault(), b"damaged").unwrap();
-    restore_previous(&paths).unwrap();
-    let damaged_copies = || {
-        fs::read_dir(dir.path())
-            .unwrap()
-            .filter(|e| {
-                e.as_ref()
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("vault.okv.damaged")
-            })
-            .count()
-    };
-    assert_eq!(damaged_copies(), 1);
-
-    let mut open = ready(start(&paths, &keystore, WAIT));
-    open.save(with_clock(open.doc(), 2)).unwrap();
-
-    assert_eq!(damaged_copies(), 0);
-}

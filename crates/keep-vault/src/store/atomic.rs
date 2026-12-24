@@ -16,6 +16,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use super::backups::{SetAside, files_named};
+
 const VAULT: &str = "vault.okv";
 const PREV_SUFFIX: &str = ".prev";
 const TMP_SUFFIX: &str = ".tmp";
@@ -219,35 +221,19 @@ pub(crate) fn damaged_copy(file: &Path, stamp: u64) -> PathBuf {
     with_suffix(file, &format!("{DAMAGED_MARK}{stamp}"))
 }
 
-/// Removes the damaged copies of `vault.okv` and `local.okv` set aside in the data directory. Returns how many
-/// were removed.
+/// The damaged copies of `vault.okv` and `local.okv` set aside in the data directory.
 ///
 /// # Errors
 ///
-/// Returns the first I/O error; copies already removed stay removed.
-pub(crate) fn remove_damaged_copies(paths: &VaultPaths) -> io::Result<usize> {
+/// Returns the I/O error when the directory cannot be read.
+pub(crate) fn damaged_copies(paths: &VaultPaths) -> io::Result<Vec<SetAside>> {
     let prefixes = [
         format!("{VAULT}{DAMAGED_MARK}"),
         format!("{LOCAL}{DAMAGED_MARK}"),
     ];
-    let entries = match fs::read_dir(paths.dir()) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error),
-    };
-    let mut removed = 0;
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name();
-        let is_copy = name
-            .to_str()
-            .is_some_and(|n| prefixes.iter().any(|p| n.starts_with(p.as_str())));
-        if is_copy && entry.file_type()?.is_file() {
-            fs::remove_file(entry.path())?;
-            removed += 1;
-        }
-    }
-    Ok(removed)
+    files_named(paths.dir(), |name| {
+        prefixes.iter().any(|p| name.starts_with(p.as_str()))
+    })
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {

@@ -219,7 +219,7 @@ new version.
 | macOS | `~/Library/Application Support/OTPKeep/app.sock` |
 | Linux | `$XDG_DATA_HOME/otpkeep/app.sock` (default `~/.local/share/otpkeep/app.sock`) |
 | Windows | none yet |
-| `OTPKEEP_DATA_DIR` set (development builds) | `$OTPKEEP_DATA_DIR/app.sock` |
+| `OTPKEEP_DATA_DIR` set | `$OTPKEEP_DATA_DIR/app.sock` |
 
 - A Unix domain stream socket. Its folder is `0700` and the socket `0600`: only the user running the app can
   connect.

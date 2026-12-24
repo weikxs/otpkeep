@@ -120,7 +120,7 @@ fn forgetting_fails_without_touching_the_vault_when_it_cannot_be_written() {
 }
 
 #[test]
-fn damaged_copies_are_named_beside_the_file_and_removed_together() {
+fn damaged_copies_are_named_beside_the_file_and_found_together() {
     let dir = test_dir();
     let paths = VaultPaths::new(dir.path());
     replace_vault(&paths, b"good").unwrap();
@@ -129,7 +129,6 @@ fn damaged_copies_are_named_beside_the_file_and_removed_together() {
     for copy in [&vault_copy, &local_copy] {
         fs::write(copy, b"damaged").unwrap();
     }
-    fs::write(dir.path().join("vault.okv.damaged-notes"), b"x").unwrap();
     fs::write(dir.path().join("other.okv.damaged-1"), b"x").unwrap();
 
     assert_eq!(
@@ -137,9 +136,11 @@ fn damaged_copies_are_named_beside_the_file_and_removed_together() {
         dir.path().join("vault.okv.damaged-17"),
         "the name the restore and history code have always used"
     );
-    assert_eq!(remove_damaged_copies(&paths).unwrap(), 3);
-    assert!(!vault_copy.exists() && !local_copy.exists());
-    assert!(dir.path().join("other.okv.damaged-1").exists());
-    assert!(paths.vault().exists());
-    assert_eq!(remove_damaged_copies(&paths).unwrap(), 0);
+    let mut found: Vec<_> = damaged_copies(&paths)
+        .unwrap()
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    found.sort();
+    assert_eq!(found, [local_copy, vault_copy]);
 }

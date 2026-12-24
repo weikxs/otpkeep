@@ -42,6 +42,9 @@ pub enum ServiceError {
     /// The document was not computed from the current one; compute it again.
     #[error("the vault changed meanwhile; please try again")]
     NotDerived,
+    /// The file is not a backup this vault made, or it was changed.
+    #[error("this file is not a backup made by this OTPKeep, or it was changed")]
+    NotOwnBackup,
 }
 
 /// Milliseconds since the Unix epoch, from the system clock.
@@ -75,8 +78,8 @@ impl std::fmt::Debug for VaultService {
 
 impl VaultService {
     /// Wraps an open vault. A damaged `local.okv` is set aside and the history starts empty: history must never
-    /// keep anyone from their codes. Pre-pairing backups past their time are removed (see
-    /// [`VaultService::backup_before_pairing`]).
+    /// keep anyone from their codes. Pre-pairing backups and damaged copies older than 30 days are
+    /// removed.
     pub fn new(open: OpenVault, now_ms: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
         let local = load_local(&open);
         let positions = positions(open.doc());
@@ -88,7 +91,7 @@ impl VaultService {
             positions,
             revision: 0,
         };
-        service.tidy_pairing_backups();
+        service.tidy_set_aside();
         service
     }
 
@@ -458,8 +461,7 @@ fn load_local(open: &OpenVault) -> LocalDoc {
         return local;
     }
     tracing::warn!("history file damaged; set aside, history starts empty");
-    // Keep the damaged file aside for diagnosis until the next vault save; if even that fails, it is overwritten
-    // by the next history save.
+    // Keep the damaged file aside for 30 days; if even that fails, it is overwritten by the next history save.
     let _ = fs::rename(&path, damaged_copy(&path, system_now_ms()));
     LocalDoc::default()
 }

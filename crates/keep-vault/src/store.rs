@@ -5,10 +5,8 @@ mod backups;
 mod lock;
 
 pub use atomic::{VaultPaths, replace_vault, replace_vault_forgetting_previous, write_private};
-pub(crate) use atomic::{damaged_copy, remove_damaged_copies};
-pub(crate) use backups::{
-    PAIRING_BACKUP_RETENTION_MS, PairingBackup, pairing_backup_path, pairing_backups,
-};
+pub(crate) use atomic::{damaged_copies, damaged_copy};
+pub(crate) use backups::{SET_ASIDE_RETENTION_MS, SetAside, pairing_backup_path, pairing_backups};
 pub use lock::{LockError, VaultLock};
 
 /// A fresh directory for one test. Tests run with `TMPDIR` under `/tmp/otpkeep-test` (see the Makefile).

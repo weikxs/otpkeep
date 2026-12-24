@@ -62,10 +62,8 @@ fn a_relative_or_empty_xdg_value_is_ignored() {
     );
 }
 
-// Tests are debug builds, which honour the test switches.
 #[test]
-#[cfg(any(debug_assertions, feature = "test-switches"))]
-fn the_override_wins_everywhere_in_test_builds() {
+fn the_override_wins_everywhere() {
     for (os, dir) in [
         (Os::MacOs, "/tmp/otpkeep-test/x"),
         (Os::Linux, "/tmp/otpkeep-test/x"),
@@ -132,4 +130,15 @@ fn only_memory_asks_for_the_in_memory_keystore() {
         )])));
     }
     assert!(!memory_keystore_requested_by(env(&[])));
+}
+
+#[test]
+fn a_relative_override_is_ignored() {
+    assert_eq!(
+        data_dir_for(
+            Os::Linux,
+            env(&[("OTPKEEP_DATA_DIR", "data"), ("HOME", "/tmp/home")])
+        ),
+        Some(PathBuf::from("/tmp/home/.local/share/otpkeep"))
+    );
 }

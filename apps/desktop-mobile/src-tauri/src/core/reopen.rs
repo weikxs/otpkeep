@@ -15,7 +15,7 @@ impl Core {
     }
 
     /// Puts the previous version of a damaged vault back and opens it. The damaged file is kept beside it
-    /// for diagnosis, so nothing is deleted.
+    /// for 30 days (removed when the data is opened after that), so the last change can still be looked into.
     ///
     /// # Errors
     ///

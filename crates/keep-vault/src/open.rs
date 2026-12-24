@@ -16,8 +16,7 @@ use crate::sealed::{
     open, read_header, seal,
 };
 use crate::store::{
-    LockError, VaultLock, VaultPaths, remove_damaged_copies, replace_vault,
-    replace_vault_forgetting_previous,
+    LockError, VaultLock, VaultPaths, replace_vault, replace_vault_forgetting_previous,
 };
 
 mod create;
@@ -100,8 +99,6 @@ pub struct OpenVault {
     key: DataKey,
     doc: VaultDoc,
     read_only: bool,
-    /// Whether the damaged copies set aside earlier have been removed, which the first save does.
-    set_aside_removed: bool,
     _lock: VaultLock,
 }
 
@@ -120,7 +117,6 @@ impl OpenVault {
             key,
             doc,
             read_only,
-            set_aside_removed: false,
             _lock: lock,
         }
     }
@@ -190,8 +186,7 @@ impl OpenVault {
     ///
     /// When `doc` drops entries the current contents have (a permanent delete, the trash emptying itself, or
     /// a sync), `vault.okv.prev` becomes the new version too, so the deleted secrets do not stay on disk in
-    /// the previous copy. The first save also removes damaged copies set aside earlier: a vault that saves
-    /// fine means whatever damaged them has been dealt with.
+    /// the previous copy.
     ///
     /// # Errors
     ///
@@ -213,12 +208,6 @@ impl OpenVault {
         })?;
         tracing::debug!(entries = doc.entries.len(), "vault saved");
         self.doc = doc;
-        if !self.set_aside_removed {
-            self.set_aside_removed = true;
-            if let Err(error) = remove_damaged_copies(&self.paths) {
-                tracing::warn!(kind = ?error.kind(), "damaged copies not removed");
-            }
-        }
         Ok(())
     }
 }

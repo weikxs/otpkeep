@@ -131,9 +131,8 @@ pub fn unlock_with_password(
     }
 }
 
-/// Puts `vault.okv.prev` back as the vault. The current file, if any, is kept as `vault.okv.damaged-<time>`
-/// for diagnosis until the restored vault is first saved: that save shows the damage is resolved, and removes
-/// the copy (see [`OpenVault::save`]).
+/// Puts `vault.okv.prev` back as the vault. The current file, if any, is kept beside it as
+/// `vault.okv.damaged-<time>` for 30 days, then removed when the vault is opened.
 ///
 /// # Errors
 ///

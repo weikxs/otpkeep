@@ -8,8 +8,8 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-# Honour OTPKEEP_DATA_DIR and OTPKEEP_KEYSTORE in a release build, for checks that run release binaries
-# against throwaway data. Debug builds always honour them; shipped builds must not enable this.
+# Honour OTPKEEP_KEYSTORE=memory in a release build, for checks that run release binaries against throwaway
+# data. Debug builds always honour it; shipped builds must not enable this.
 test-switches = []
 
 [dependencies]

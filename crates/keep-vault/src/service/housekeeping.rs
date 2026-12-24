@@ -1,19 +1,21 @@
-//! Backups the service makes by itself before a pairing replaces the local entries, and their cleanup.
+//! Copies the service sets aside by itself (the backup before a pairing replaces the local entries, damaged
+//! files kept for diagnosis), restoring from such a backup, and removing them after 30 days.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{ServiceError, VaultService};
+use crate::codec::decode_vault;
+use crate::model::Entry;
 use crate::open::SaveError;
 use crate::sealed::{FileKind, read_header};
-use crate::store::{
-    PAIRING_BACKUP_RETENTION_MS, PairingBackup, pairing_backup_path, pairing_backups, write_private,
-};
+use crate::store::{SetAside, damaged_copies, pairing_backup_path, pairing_backups, write_private};
 
 impl VaultService {
     /// Writes the current vault, encrypted with this vault's key, to `backups/` before pairing replaces the
     /// local entries (design/06-sync.md §4.2), and removes any earlier pre-pairing backup: at most one is kept,
-    /// for 30 days. Returns its path.
+    /// for 30 days. Its entries can be brought back with [`VaultService::read_own_backup`] (on the command
+    /// line, `otpkeep import <file>`). Returns its path.
     ///
     /// # Errors
     ///
@@ -29,36 +31,52 @@ impl VaultService {
         let path = pairing_backup_path(self.open.paths(), self.now());
         write_private(&path, &sealed).map_err(|_| ServiceError::Save(SaveError::Io))?;
         let earlier = pairing_backups(self.open.paths()).unwrap_or_default();
-        remove_backups(earlier.iter().filter(|backup| backup.path != path));
+        remove_all(earlier.iter().filter(|backup| backup.path != path));
         Ok(path)
     }
 
-    /// Removes pre-pairing backups older than 30 days, and all but the newest of the rest. A remaining backup
-    /// made before backups had their own kind is sealed again as a backup, so it can no longer be put in place
-    /// of the vault. Failures are logged and otherwise ignored: tidying must never keep the vault from opening.
-    pub(super) fn tidy_pairing_backups(&self) {
+    /// The entries of a backup sealed with this vault's key, such as a pre-pairing backup, so they can be
+    /// added back through the import preview. Backups from earlier versions, sealed as kind "vault", are read
+    /// too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ServiceError::NotOwnBackup`] when the file was not sealed with this vault's key (or was
+    /// changed), or cannot be read as a vault document.
+    pub fn read_own_backup(&self, bytes: &[u8]) -> Result<Vec<Entry>, ServiceError> {
+        let (_, plaintext) = self
+            .open
+            .open_backup(bytes)
+            .ok_or(ServiceError::NotOwnBackup)?;
+        decode_vault(&plaintext)
+            .map(|doc| doc.entries)
+            .map_err(|_| ServiceError::NotOwnBackup)
+    }
+
+    /// Removes pre-pairing backups and damaged copies older than 30 days. A pre-pairing backup made before
+    /// backups had their own kind is sealed again as a backup, so it can no longer be put in place of the
+    /// vault. Failures are logged and otherwise ignored: tidying must never keep the vault from opening.
+    pub(super) fn tidy_set_aside(&self) {
         if self.open.is_read_only() {
             return;
         }
-        let mut backups = match pairing_backups(self.open.paths()) {
-            Ok(backups) => backups,
-            Err(error) => {
-                tracing::warn!(kind = ?error.kind(), "pre-pairing backups not checked");
-                return;
+        let now = self.now();
+        for found in [
+            pairing_backups(self.open.paths()),
+            damaged_copies(self.open.paths()),
+        ] {
+            match found {
+                Ok(copies) => remove_all(copies.iter().filter(|copy| copy.expired(now))),
+                Err(error) => tracing::warn!(kind = ?error.kind(), "set-aside copies not checked"),
             }
-        };
-        let Some(newest) = backups.pop() else {
-            return;
-        };
-        remove_backups(backups.iter());
-        if self.now().saturating_sub(newest.made_ms) > PAIRING_BACKUP_RETENTION_MS {
-            remove_backups(std::iter::once(&newest));
-        } else {
-            self.reseal_legacy_backup(&newest.path);
+        }
+        for backup in pairing_backups(self.open.paths()).unwrap_or_default() {
+            self.reseal_legacy_backup(&backup.path);
         }
     }
 
-    /// Seals a pre-pairing backup written as kind "vault" (by earlier versions) again as kind "backup".
+    /// Seals a pre-pairing backup written as kind "vault" (by earlier versions) again as kind "backup". The new
+    /// file keeps the old modification time, so it does not live longer than the 30 days.
     fn reseal_legacy_backup(&self, path: &Path) {
         let Ok(bytes) = fs::read(path) else {
             return;
@@ -74,20 +92,26 @@ impl VaultService {
         let Some(resealed) = resealed else {
             return;
         };
-        match write_private(path, &resealed) {
-            Ok(()) => tracing::info!("pre-pairing backup sealed again as a backup"),
-            Err(error) => {
-                tracing::warn!(kind = ?error.kind(), "pre-pairing backup not sealed again");
-            }
+        let modified = fs::metadata(path).and_then(|m| m.modified()).ok();
+        if let Err(error) = write_private(path, &resealed) {
+            tracing::warn!(kind = ?error.kind(), "pre-pairing backup not sealed again");
+            return;
         }
+        if let Some(modified) = modified {
+            let _ = fs::File::options()
+                .write(true)
+                .open(path)
+                .and_then(|file| file.set_modified(modified));
+        }
+        tracing::info!("pre-pairing backup sealed again as a backup");
     }
 }
 
-/// Removes `backups`, logging (without paths) any that cannot be removed.
-fn remove_backups<'a>(backups: impl Iterator<Item = &'a PairingBackup>) {
-    for backup in backups {
-        if let Err(error) = fs::remove_file(&backup.path) {
-            tracing::warn!(kind = ?error.kind(), "pre-pairing backup not removed");
+/// Removes `copies`, logging (without paths) any that cannot be removed.
+fn remove_all<'a>(copies: impl Iterator<Item = &'a SetAside>) {
+    for copy in copies {
+        if let Err(error) = fs::remove_file(&copy.path) {
+            tracing::warn!(kind = ?error.kind(), "set-aside copy not removed");
         }
     }
 }

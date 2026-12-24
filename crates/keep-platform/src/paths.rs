@@ -2,17 +2,18 @@
 
 use std::path::PathBuf;
 
-/// Environment variable that points OTPKeep at another data directory (tests use one under `/tmp`). Only
-/// honoured when [`TEST_SWITCHES`] is on.
+/// Environment variable that points OTPKeep at another data directory, for example on an external disk (tests
+/// use one under `/tmp`). It must be an absolute path; OTPKeep makes the directory private to the user (0700 on
+/// Unix) when it first writes there.
 pub const DATA_DIR_OVERRIDE: &str = "OTPKEEP_DATA_DIR";
 
 /// Environment variable that, set to `memory`, makes OTPKeep use an empty in-memory keystore instead of the
 /// system one. Only honoured when [`TEST_SWITCHES`] is on.
 pub const KEYSTORE_OVERRIDE: &str = "OTPKEEP_KEYSTORE";
 
-/// Whether this build honours the test switches [`DATA_DIR_OVERRIDE`] and [`KEYSTORE_OVERRIDE`]: in debug
-/// builds (development, `cargo test`), or with the `test-switches` feature. A release build ignores them, so
-/// nothing in the environment can point an installed OTPKeep at other data or at a keystore that forgets.
+/// Whether this build honours the test switch [`KEYSTORE_OVERRIDE`]: in debug builds (development,
+/// `cargo test`), or with the `test-switches` feature. A release build ignores it, so nothing in the
+/// environment can make an installed OTPKeep keep its data key in a keystore that forgets it.
 pub const TEST_SWITCHES: bool = cfg!(any(debug_assertions, feature = "test-switches"));
 
 /// A desktop operating system.
@@ -82,7 +83,7 @@ pub fn data_dir_for(os: Os, var: impl Fn(&str) -> Option<String>) -> Option<Path
             .filter(|v| is_absolute_on(os, v))
             .map(PathBuf::from)
     };
-    if let Some(dir) = absolute(DATA_DIR_OVERRIDE).filter(|_| TEST_SWITCHES) {
+    if let Some(dir) = absolute(DATA_DIR_OVERRIDE) {
         return Some(dir);
     }
     match os {
