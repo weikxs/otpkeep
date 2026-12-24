@@ -118,6 +118,8 @@ detect_tools() {
 # OTPKEEP_BASE_URL on this machine (127.0.0.1 or localhost), the test server of the release checks.
 check_base_url() {
 	case "$BASE_URL" in
+	# No user info: "http://localhost:@other.host" would reach other.host.
+	*@*) fail "OTPKEEP_BASE_URL must not contain '@'" ;;
 	https://*) ;;
 	http://127.0.0.1 | http://127.0.0.1[:/]* | http://localhost | http://localhost[:/]*) ;;
 	*) fail "OTPKEEP_BASE_URL must use https:// (plain http:// is allowed only for 127.0.0.1 or localhost)" ;;
