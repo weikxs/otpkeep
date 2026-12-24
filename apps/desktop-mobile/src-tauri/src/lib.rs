@@ -104,7 +104,7 @@ fn on_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
             native_unlock::stop(app);
             #[cfg(unix)]
             script_socket::stop(app);
-            instance::release(keep_platform::data_dir().as_deref());
+            instance::release(app);
         }
         _ => {}
     }

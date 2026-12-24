@@ -1,38 +1,113 @@
 //! One OTPKeep per user (design/08-security.md T15): starting it again brings the running one's main window to
 //! the front instead of opening a second app beside it.
 //!
-//! No network listener is involved. On macOS and Linux it is a private Unix socket in the data directory
-//! (`instance.sock`, `0600` in a `0700` folder, each connection's peer user checked); on Windows a named pipe
-//! that refuses remote clients and that, by Windows' default rules for pipes, only this user can write to.
-//! Merely connecting is the request: nothing is read or written, so nothing can be asked but "come forward".
+//! The authority is an exclusive lock on `instance.lock` in the user's private data directory: whoever holds
+//! it is the running app, for as long as it lives (the system drops the lock when the process ends, even after
+//! a crash). Only a start that finds the lock held asks the running app to come forward, by connecting to it
+//! and writing one byte:
+//!
+//! - macOS and Linux: a Unix socket `instance.sock` in the same directory (`0600` in a `0700` folder), taken
+//!   over without asking by the lock holder; each connection's peer user ID is checked.
+//! - Windows: a named pipe that refuses remote clients. Pipes share one namespace with every user, and the
+//!   workspace forbids the `unsafe` code an owner-only access list would need, so the pipe is not trusted for
+//!   anything but the request: another user who takes its name first cannot keep the app from starting (the
+//!   lock decides), and Windows' default rules for a pipe let other users at most read, so they cannot write
+//!   the request byte that brings the window forward.
+//!
+//! No network listener is involved.
 
-use std::path::Path;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::path::{Path, PathBuf};
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
+
+/// The lock's file name in the data directory.
+const LOCK_FILE: &str = "instance.lock";
+/// What a later start writes to ask the running app to come forward.
+const REQUEST: &[u8; 1] = b"\n";
 
 /// The running app's claim to be the only one.
 pub struct Instance {
+    dir: PathBuf,
+    /// Held for the life of the app.
+    lock: Option<File>,
     listener: Option<imp::Listener>,
-    /// Why it could not be claimed (logged once logging runs); the app then starts without it.
+    /// Why later starts cannot be redirected here (logged once logging runs); the app runs anyway.
     problem: Option<String>,
 }
 
+/// The instance lock and what this app owns because it holds it, kept until the app quits.
+struct Held {
+    _lock: File,
+    dir: PathBuf,
+    owns_listener: bool,
+}
+
+/// What trying the lock found.
+enum Lock {
+    /// This process holds it now.
+    Ours(File),
+    /// Another process holds it: another OTPKeep of this user runs.
+    Held,
+    /// It could not be tried.
+    Failed(String),
+}
+
+/// Tries the instance lock in `dir`.
+fn lock(dir: &Path) -> Lock {
+    if let Err(error) = std::fs::create_dir_all(dir) {
+        return Lock::Failed(error.to_string());
+    }
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = match options.open(dir.join(LOCK_FILE)) {
+        Ok(file) => file,
+        Err(error) => return Lock::Failed(error.to_string()),
+    };
+    match file.try_lock() {
+        Ok(()) => Lock::Ours(file),
+        Err(TryLockError::WouldBlock) => Lock::Held,
+        Err(TryLockError::Error(error)) => Lock::Failed(error.to_string()),
+    }
+}
+
 /// Claims the single instance for the data directory `data_dir`. `None` when another OTPKeep of this user
-/// runs and was asked to show its main window: this start should end.
+/// holds it (it was asked to show its main window): this start should end.
 pub fn claim(data_dir: Option<&Path>) -> Option<Instance> {
-    let Some(data_dir) = data_dir else {
+    let Some(dir) = data_dir else {
         return Some(Instance {
+            dir: PathBuf::new(),
+            lock: None,
             listener: None,
             problem: Some("no data directory".to_owned()),
         });
     };
-    match imp::claim(data_dir) {
-        Claim::First(listener) => Some(Instance {
-            listener: Some(listener),
-            problem: None,
-        }),
-        Claim::Another => None,
-        Claim::Unavailable(problem) => Some(Instance {
+    match lock(dir) {
+        Lock::Ours(file) => {
+            let (listener, problem) = match imp::listen(dir) {
+                Ok(listener) => (Some(listener), None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            Some(Instance {
+                dir: dir.to_owned(),
+                lock: Some(file),
+                listener,
+                problem,
+            })
+        }
+        Lock::Held => {
+            // The running app decides whether to come forward; this start ends either way.
+            let _ = imp::ask(dir);
+            None
+        }
+        Lock::Failed(problem) => Some(Instance {
+            dir: dir.to_owned(),
+            lock: None,
             listener: None,
             problem: Some(problem),
         }),
@@ -40,25 +115,32 @@ pub fn claim(data_dir: Option<&Path>) -> Option<Instance> {
 }
 
 impl Instance {
-    /// Answers later starts by showing the main window, for the life of the app.
+    /// Keeps the lock and answers later starts by showing the main window, for the life of the app.
     pub fn serve(self, app: &AppHandle) {
         if let Some(problem) = self.problem {
             tracing::warn!(%problem, "a second start cannot be redirected to this app");
         }
+        let owns_listener = self.listener.is_some();
         if let Some(listener) = self.listener {
             imp::serve(listener, app);
+        }
+        if let Some(lock) = self.lock {
+            app.manage(Held {
+                _lock: lock,
+                dir: self.dir,
+                owns_listener,
+            });
         }
     }
 }
 
-/// What claiming found.
-enum Claim {
-    /// This is the first: it listens for later starts.
-    First(imp::Listener),
-    /// Another app of this user answered and was asked to come forward.
-    Another,
-    /// Neither could be told; start anyway (the data's file lock still keeps a second app from writing).
-    Unavailable(String),
+/// Removes what this app made, when it quits; nothing when it never held the lock and listened.
+pub fn release(app: &AppHandle) {
+    if let Some(held) = app.try_state::<Held>()
+        && held.owns_listener
+    {
+        imp::remove(&held.dir);
+    }
 }
 
 /// Shows the main window, on the thread that owns the windows.
@@ -74,29 +156,46 @@ fn bring_forward(app: &AppHandle) {
 
 #[cfg(unix)]
 mod imp {
-    use std::io;
-    use std::os::unix::net::UnixListener;
+    use std::io::{self, Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::Path;
+    use std::time::Duration;
 
     use keep_platform::app_socket;
     use tauri::AppHandle;
 
-    use super::{Claim, bring_forward};
+    use super::{REQUEST, bring_forward};
 
     /// The socket's file name in the data directory.
     pub const INSTANCE_FILE: &str = "instance.sock";
-    /// The listening thread's stack: it only accepts connections.
+    /// How long either side waits for the request byte.
+    const WAIT: Duration = Duration::from_secs(2);
+    /// The listening thread's stack: it only accepts connections and reads one byte.
     const STACK_BYTES: usize = 64 * 1024;
 
     pub type Listener = UnixListener;
 
-    pub fn claim(data_dir: &Path) -> Claim {
-        match app_socket::listen_on(data_dir, INSTANCE_FILE) {
-            Ok(listener) => Claim::First(listener),
-            // `listen_on` found the socket live by connecting to it, which is the request to come forward.
-            Err(error) if error.kind() == io::ErrorKind::AddrInUse => Claim::Another,
-            Err(error) => Claim::Unavailable(error.to_string()),
-        }
+    /// Listens for later starts; only the lock holder calls it, so a socket left behind is simply replaced.
+    pub fn listen(dir: &Path) -> io::Result<UnixListener> {
+        app_socket::listen_owned(dir, INSTANCE_FILE)
+    }
+
+    /// Asks the running app to come forward; whether the request was sent.
+    pub fn ask(dir: &Path) -> bool {
+        UnixStream::connect(dir.join(INSTANCE_FILE))
+            .and_then(|mut stream| {
+                stream.set_write_timeout(Some(WAIT))?;
+                stream.write_all(REQUEST)
+            })
+            .is_ok()
+    }
+
+    /// Whether `stream` carries the request.
+    pub fn asked(mut stream: &UnixStream) -> bool {
+        let mut byte = [0u8; 1];
+        stream.set_read_timeout(Some(WAIT)).is_ok()
+            && stream.read_exact(&mut byte).is_ok()
+            && &byte == REQUEST
     }
 
     pub fn serve(listener: UnixListener, app: &AppHandle) {
@@ -106,12 +205,12 @@ mod imp {
             .stack_size(STACK_BYTES)
             .spawn(move || {
                 for stream in listener.incoming().flatten() {
-                    if app_socket::from_own_user(&stream) {
-                        bring_forward(&app);
-                    } else {
+                    if !app_socket::from_own_user(&stream) {
                         tracing::warn!(
                             "a process of another user connected to the instance socket; ignored"
                         );
+                    } else if asked(&stream) {
+                        bring_forward(&app);
                     }
                 }
             });
@@ -120,33 +219,42 @@ mod imp {
         }
     }
 
-    /// Removes the socket when the app quits.
-    pub fn remove(data_dir: &Path) {
-        let _ = std::fs::remove_file(data_dir.join(INSTANCE_FILE));
+    /// Removes the socket when the app that listened on it quits.
+    pub fn remove(dir: &Path) {
+        let _ = std::fs::remove_file(dir.join(INSTANCE_FILE));
     }
 }
 
 #[cfg(windows)]
 mod imp {
+    use std::io;
     use std::path::Path;
+    use std::time::Duration;
 
     use tauri::AppHandle;
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
 
-    use super::{Claim, bring_forward};
+    use super::{REQUEST, bring_forward};
 
-    /// FNV-1a, to turn the data directory into a pipe name (which cannot hold `\`). Not a secret: it only keeps
-    /// different users' and data directories' pipes apart.
+    /// FNV-1a, to turn the data directory into a pipe name (which cannot hold `\`). Not a secret: the lock,
+    /// not the name, decides which app runs.
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0100_0000_01b3;
+    /// `ERROR_PIPE_BUSY`: every instance of the pipe is connected (the app is between two requests).
+    const ERROR_PIPE_BUSY: i32 = 231;
+    /// How often, and how far apart, a later start tries a busy pipe.
+    const BUSY_TRIES: u32 = 20;
+    const BUSY_WAIT: Duration = Duration::from_millis(50);
+    /// How long the app waits for the request byte.
+    const WAIT: Duration = Duration::from_secs(2);
 
     pub struct Listener {
         name: String,
         first: NamedPipeServer,
     }
 
-    fn pipe_name(data_dir: &Path) -> String {
-        let hash = data_dir
+    fn pipe_name(dir: &Path) -> String {
+        let hash = dir
             .as_os_str()
             .as_encoded_bytes()
             .iter()
@@ -156,27 +264,52 @@ mod imp {
         format!(r"\\.\pipe\otpkeep-instance-{hash:016x}")
     }
 
-    pub fn claim(data_dir: &Path) -> Claim {
-        let name = pipe_name(data_dir);
-        // Pipes are registered with the async runtime, so they are made inside it.
-        let created = tauri::async_runtime::block_on(async {
+    /// Listens for later starts. Pipes are registered with the async runtime, so they are made inside it.
+    pub fn listen(dir: &Path) -> io::Result<Listener> {
+        let name = pipe_name(dir);
+        let first = tauri::async_runtime::block_on(async {
             ServerOptions::new()
                 .first_pipe_instance(true)
                 .reject_remote_clients(true)
                 .create(&name)
-        });
-        let error = match created {
-            Ok(first) => return Claim::First(Listener { name, first }),
-            Err(error) => error,
+        })?;
+        Ok(Listener { name, first })
+    }
+
+    /// Asks the running app to come forward, trying a busy pipe again for a moment; whether it was sent.
+    pub fn ask(dir: &Path) -> bool {
+        let name = pipe_name(dir);
+        tauri::async_runtime::block_on(async move {
+            for _ in 0..BUSY_TRIES {
+                match ClientOptions::new().open(&name) {
+                    Ok(client) => {
+                        return client.writable().await.is_ok()
+                            && client.try_write(REQUEST).is_ok();
+                    }
+                    Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                        tokio::time::sleep(BUSY_WAIT).await;
+                    }
+                    Err(_) => return false,
+                }
+            }
+            false
+        })
+    }
+
+    /// Whether the connected `server` receives the request byte in time.
+    async fn asked(server: &NamedPipeServer) -> bool {
+        let read = async {
+            let mut byte = [0u8; 1];
+            loop {
+                server.readable().await?;
+                match server.try_read(&mut byte) {
+                    Ok(read) => return Ok::<bool, io::Error>(read == 1 && &byte == REQUEST),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(error) => return Err(error),
+                }
+            }
         };
-        // The name is taken. Only when this user can open it is it another OTPKeep of this user (opening is
-        // the request to come forward); a pipe another user made cannot keep this app from starting.
-        let opened =
-            tauri::async_runtime::block_on(async { ClientOptions::new().open(&name).map(drop) });
-        match opened {
-            Ok(()) => Claim::Another,
-            Err(_) => Claim::Unavailable(error.to_string()),
-        }
+        matches!(tokio::time::timeout(WAIT, read).await, Ok(Ok(true)))
     }
 
     pub fn serve(listener: Listener, app: &AppHandle) {
@@ -185,10 +318,9 @@ mod imp {
             let Listener { name, first } = listener;
             let mut server = first;
             loop {
-                if server.connect().await.is_ok() {
-                    bring_forward(&app);
-                }
-                server = match ServerOptions::new()
+                let connected = server.connect().await.is_ok();
+                // The next instance first, so a start meanwhile finds the pipe instead of a busy one.
+                let next = match ServerOptions::new()
                     .reject_remote_clients(true)
                     .create(&name)
                 {
@@ -198,25 +330,22 @@ mod imp {
                         return;
                     }
                 };
+                if connected && asked(&server).await {
+                    bring_forward(&app);
+                }
+                server = next;
             }
         });
     }
 
     /// Nothing to remove: the pipe goes with the app.
-    pub fn remove(_data_dir: &Path) {}
-}
-
-/// Removes what claiming made, when the app quits.
-pub fn release(data_dir: Option<&Path>) {
-    if let Some(data_dir) = data_dir {
-        imp::remove(data_dir);
-    }
+    pub fn remove(_dir: &Path) {}
 }
 
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
-    use super::{Claim, imp};
+    use super::{Lock, claim, imp, lock};
 
     fn temp_dir() -> tempfile::TempDir {
         tempfile::Builder::new()
@@ -226,27 +355,52 @@ mod tests {
     }
 
     #[test]
-    fn the_first_start_listens_and_a_second_asks_it_to_come_forward() {
+    fn the_lock_is_held_by_one_holder_at_a_time() {
         let dir = temp_dir();
 
-        let Claim::First(first) = imp::claim(dir.path()) else {
-            panic!("the first start must claim the instance");
+        let Lock::Ours(first) = lock(dir.path()) else {
+            panic!("the first try must get the lock");
         };
-        assert!(matches!(imp::claim(dir.path()), Claim::Another));
-        // The second start's request reached the first.
-        assert!(first.accept().is_ok());
+        assert!(matches!(lock(dir.path()), Lock::Held));
+        drop(first);
+
+        assert!(matches!(lock(dir.path()), Lock::Ours(_)));
     }
 
     #[test]
-    fn a_socket_left_by_an_app_that_ended_does_not_block_the_next_start() {
+    fn the_first_start_listens_and_a_second_asks_it_to_come_forward() {
         let dir = temp_dir();
-        let Claim::First(first) = imp::claim(dir.path()) else {
-            panic!("the first start must claim the instance");
-        };
-        drop(first);
+        let first = claim(Some(dir.path())).unwrap();
+        let listener = first.listener.as_ref().unwrap();
 
-        assert!(matches!(imp::claim(dir.path()), Claim::First(_)));
-        imp::remove(dir.path());
-        assert!(!dir.path().join(imp::INSTANCE_FILE).exists());
+        assert!(claim(Some(dir.path())).is_none(), "the second start ends");
+
+        let (stream, _) = listener.accept().unwrap();
+        assert!(imp::asked(&stream), "it asked the first to come forward");
+    }
+
+    #[test]
+    fn the_lock_decides_not_a_socket_left_behind() {
+        let dir = temp_dir();
+        drop(claim(Some(dir.path())).unwrap());
+        assert!(dir.path().join(imp::INSTANCE_FILE).exists());
+
+        let again = claim(Some(dir.path())).unwrap();
+
+        assert!(again.listener.is_some() && again.problem.is_none());
+    }
+
+    #[test]
+    fn a_connection_without_the_request_brings_nothing_forward() {
+        let dir = temp_dir();
+        let first = claim(Some(dir.path())).unwrap();
+        let listener = first.listener.as_ref().unwrap();
+
+        let client =
+            std::os::unix::net::UnixStream::connect(dir.path().join(imp::INSTANCE_FILE)).unwrap();
+        drop(client);
+
+        let (stream, _) = listener.accept().unwrap();
+        assert!(!imp::asked(&stream));
     }
 }

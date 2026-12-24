@@ -212,24 +212,27 @@ pub fn ask(data_dir: &Path, request: &Request) -> Result<Response, AskError> {
 /// Returns [`io::ErrorKind::AddrInUse`] when another app answers on the socket, or the error of a step that
 /// failed.
 pub fn listen(data_dir: &Path) -> io::Result<UnixListener> {
-    listen_on(data_dir, SOCKET_FILE)
+    if UnixStream::connect(socket_path(data_dir)).is_ok() {
+        return Err(io::Error::from(io::ErrorKind::AddrInUse));
+    }
+    listen_owned(data_dir, SOCKET_FILE)
 }
 
-/// Like [`listen`], for the socket named `file` in `data_dir` (the app's single-instance socket, for one).
-/// Finding a live socket means connecting to it once.
+/// Listens on the socket named `file` in `data_dir` for a caller that holds the app's instance lock, so no
+/// other app can be using it: a socket left there is removed without asking (no check-then-remove race after
+/// a crash). The directory is made private (`0700`) and the socket is private (`0600`).
 ///
 /// # Errors
 ///
-/// As [`listen`].
-pub fn listen_on(data_dir: &Path, file: &str) -> io::Result<UnixListener> {
+/// Returns the error of a step that failed.
+pub fn listen_owned(data_dir: &Path, file: &str) -> io::Result<UnixListener> {
     std::fs::create_dir_all(data_dir)?;
     std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(DIR_MODE))?;
     let path = data_dir.join(file);
-    if path.exists() {
-        if UnixStream::connect(&path).is_ok() {
-            return Err(io::Error::from(io::ErrorKind::AddrInUse));
-        }
-        std::fs::remove_file(&path)?;
+    if let Err(error) = std::fs::remove_file(&path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(error);
     }
     let listener = UnixListener::bind(&path)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(SOCKET_MODE))?;

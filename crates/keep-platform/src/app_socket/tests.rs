@@ -4,7 +4,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 
 use super::{
     AskError, MAX_LINE, MessageError, Request, Response, ask, from_own_user, is_owner, listen,
-    listen_on, peer_uid, read_message, remove, socket_path, write_message,
+    listen_owned, peer_uid, read_message, remove, socket_path, write_message,
 };
 
 /// A short private folder: socket paths are limited to about 100 bytes.
@@ -212,10 +212,12 @@ fn other_users_and_unknown_peers_are_refused() {
 }
 
 #[test]
-fn another_socket_in_the_folder_is_private_and_kept_while_live() {
+fn an_owned_socket_replaces_whatever_was_left_and_is_private() {
     let dir = temp_dir();
+    let old = listen_owned(dir.path(), "instance.sock").unwrap();
 
-    let live = listen_on(dir.path(), "instance.sock").unwrap();
+    // The caller holds the instance lock, so the old socket is not asked whether it is live.
+    let new = listen_owned(dir.path(), "instance.sock").unwrap();
 
     let mode = std::fs::metadata(dir.path().join("instance.sock"))
         .unwrap()
@@ -223,12 +225,7 @@ fn another_socket_in_the_folder_is_private_and_kept_while_live() {
         .mode()
         & 0o777;
     assert_eq!(mode, 0o600);
-    assert_eq!(
-        listen_on(dir.path(), "instance.sock")
-            .err()
-            .map(|e| e.kind()),
-        Some(std::io::ErrorKind::AddrInUse)
-    );
-    // The check connected once: that is how a second app asks the first to come forward.
-    assert!(live.accept().is_ok());
+    let _client = UnixStream::connect(dir.path().join("instance.sock")).unwrap();
+    assert!(new.accept().is_ok());
+    drop(old);
 }
