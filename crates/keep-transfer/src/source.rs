@@ -14,9 +14,9 @@ use crate::qr::{QrError, decode_qr_image};
 const SEALED_MAGIC: &[u8] = b"OKV\0";
 const BINARY_PLIST_MAGIC: &[u8] = b"bplist";
 const TRANSFER_SCHEME: &str = "otpauth-migration://";
-/// The longest text read at once, pasted or from a file: room for [`MAX_IMPORT_CANDIDATES`] links with titles
-/// and notes.
-pub const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
+/// The longest text read at once, pasted or from a file: as large as the apps let an import file be, so any link
+/// sheet that can be picked can be read.
+pub const MAX_TEXT_BYTES: usize = 32 * 1024 * 1024;
 
 /// The accounts of a source, and what had to be left out.
 #[derive(Debug, Clone, PartialEq, Eq)]

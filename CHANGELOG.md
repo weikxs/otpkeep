@@ -13,14 +13,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.18.4 (RUSTSEC-2026-0594) and `curve25519-dalek` 5.1.0 (RUSTSEC-2026-0620). None of them affected how
   OTPKeep runs: the app does not fork, does not take the origin of untrusted URLs, and is built on stable
   Rust without the AVX-512 backend.
-- Imports are hardened against hostile files, pastes and pictures: a GoldenPassport `.secrets` file whose
-  shared objects would expand without bound is refused; links longer than 16 KiB, with more than 32
-  parameters or with names over 1 KiB (so every link OTPKeep writes can be read back), secrets longer than
-  256 bytes, pasted text over 4 MiB and imports of more than 10 000 accounts are refused with a reason;
-  pictures are limited to 16 megapixels and their decoded memory is checked before decoding; previewing a
-  large import no longer compares every account with every other; the QR reader no longer stops or stalls on
-  certain crafted pictures; and more copies of links, secrets and picture pixels are wiped from memory after
-  use.
+- Imports are hardened against hostile files, pastes and pictures. A GoldenPassport `.secrets` file whose
+  shared objects would expand without bound, or larger than 8 MiB, is refused. Links longer than 16 KiB, with
+  more than 32 parameters or with names over 1 KiB (so every link OTPKeep writes can be read back), secrets
+  over 256 bytes in links, typed secrets and Google transfer codes, text over 32 MiB and imports of more than
+  10 000 accounts are refused with a reason; OTPKeep backups are not limited. Pictures are read up to
+  40 megapixels; their decoded memory is checked before decoding, and very large ones are searched at a
+  reduced size. A PNG with a malformed palette no longer crashes the app, nor do certain crafted pictures stop
+  or stall the QR reader. Previewing a large import no longer compares every account with every other. Fewer
+  copies of links and secrets are left in memory: lower-case copies, decoded transfer codes, plist and JSON
+  trees, decoded picture pixels and growing buffers are wiped or avoided (the QR detector's own copy of the
+  picture and some decoder buffers are not).
 
 ## [0.2.1] - 2026-10-28
 

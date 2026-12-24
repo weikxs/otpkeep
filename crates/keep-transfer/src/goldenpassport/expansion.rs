@@ -49,6 +49,11 @@ pub(super) fn check_expansion(bytes: &[u8], limit: Expanded) -> Result<(), GpErr
         return Ok(());
     }
     let layout = Layout::read(bytes).ok_or(GpError::NotRecognized)?;
+    // Every object is at least one value once read, so more objects than the limit cannot fit; refusing them
+    // here also bounds the memory of the walk itself.
+    if u64::try_from(layout.count).unwrap_or(u64::MAX) > limit.events {
+        return Err(GpError::TooLarge);
+    }
     layout.expanded(limit).map(|_| ())
 }
 

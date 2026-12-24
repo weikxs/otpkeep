@@ -31,6 +31,8 @@ use expansion::{Expanded, check_expansion};
 const MAX_PLIST_EVENTS: u64 = 200_000;
 /// Most bytes of text and data a secrets file may expand to.
 const MAX_PLIST_TEXT_BYTES: u64 = 16 * 1024 * 1024;
+/// The largest secrets file read: one with the largest import allowed takes about 2 MiB.
+pub const MAX_SECRETS_FILE_BYTES: usize = 8 * 1024 * 1024;
 /// Room in a written file for the archive's fixed objects and, for each account, the object markers, the
 /// references to it and its offset.
 const ARCHIVE_FIXED_BYTES: usize = 512;
@@ -71,8 +73,12 @@ pub struct GpRead {
 /// # Errors
 ///
 /// Returns [`GpError::NotRecognized`] for anything but a keyed archive of names and links, and
-/// [`GpError::TooLarge`] for a plist that expands beyond what such an archive holds.
+/// [`GpError::TooLarge`] for a file over [`MAX_SECRETS_FILE_BYTES`] or a plist that expands beyond what such an
+/// archive holds.
 pub fn read_secrets(bytes: &[u8]) -> Result<GpRead, GpError> {
+    if bytes.len() > MAX_SECRETS_FILE_BYTES {
+        return Err(GpError::TooLarge);
+    }
     let limit = Expanded {
         events: MAX_PLIST_EVENTS,
         text_bytes: MAX_PLIST_TEXT_BYTES,

@@ -6,7 +6,11 @@
 //!
 //! A large picture is first searched at a reduced size: a code in a photo still has several pixels per module
 //! there, and the detector's work grows with the number of pixels. When that finds nothing, or finds a code it
-//! cannot read, the full picture is searched as before, so a small code in a large screenshot is still found.
+//! cannot read, the picture is searched again at full size, or at [`MAX_SCAN_PIXELS`] when it is larger, so a
+//! small code in a large screenshot is still found without the detector's memory growing with the picture.
+//!
+//! PNG files are checked for a malformed palette before decoding: the PNG decoder panics on one, which would
+//! abort the app.
 
 use std::io::Cursor;
 
@@ -16,10 +20,13 @@ use zeroize::{Zeroize, Zeroizing};
 
 /// Widest or tallest image that is decoded.
 const MAX_IMAGE_SIDE: u32 = 10_000;
-/// Most pixels an image may have: a 16-megapixel photo.
-const MAX_IMAGE_PIXELS: u64 = 16_000_000;
-/// Most bytes the decoded pixels may take: the largest image as 8-bit RGBA. Wider samples are refused.
+/// Most pixels an image may have: 40 megapixels, as large screenshots and phone photos are.
+const MAX_IMAGE_PIXELS: u64 = 40_000_000;
+/// Most bytes the decoded pixels may take: the largest image as 8-bit RGBA. A 16-bit image may have half as
+/// many pixels (RGBA) or more (grey); it is turned into 8-bit grey right after decoding.
 const MAX_DECODED_BYTES: u64 = MAX_IMAGE_PIXELS * 4;
+/// Most pixels the detector searches at once; larger pictures are reduced to this first.
+const MAX_SCAN_PIXELS: u64 = 16_000_000;
 /// Longest side of the reduced copy a large picture is searched in first.
 const SCAN_SIDE: u32 = 1600;
 /// Smallest side of a drawn code, in SVG units.
@@ -66,7 +73,7 @@ fn decode_luma(bytes: &[u8]) -> Result<GrayImage, QrError> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| QrError::NotAnImage)?;
-    if reader.format().is_none() {
+    if reader.format().is_none() || !png_check::palette_is_sound(bytes) {
         return Err(QrError::NotAnImage);
     }
     reader.limits(decode_limits());
@@ -133,7 +140,28 @@ fn scan_picture(luma: &GrayImage) -> Vec<Zeroizing<String>> {
             return found;
         }
     }
-    decode_qr_luma(width, height, luma.as_raw())
+    let Some((scan_width, scan_height)) = full_scan_size(width, height) else {
+        return decode_qr_luma(width, height, luma.as_raw());
+    };
+    let reduced = image::imageops::thumbnail(luma, scan_width, scan_height);
+    let found = decode_qr_luma(scan_width, scan_height, reduced.as_raw());
+    reduced.into_raw().zeroize();
+    found
+}
+
+/// The size to search a picture at when the first, reduced search found nothing readable: the full size, or
+/// `None`, unless the picture has more than [`MAX_SCAN_PIXELS`].
+fn full_scan_size(width: u32, height: u32) -> Option<(u32, u32)> {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels <= MAX_SCAN_PIXELS {
+        return None;
+    }
+    let (target, actual) = (MAX_SCAN_PIXELS.isqrt(), pixels.isqrt());
+    let reduced = |side: u32| {
+        let scaled = u64::from(side) * target / actual;
+        u32::try_from(scaled).unwrap_or(side).max(1)
+    };
+    Some((reduced(width), reduced(height)))
 }
 
 /// The size of the reduced copy to search first, or `None` when the picture is small enough already.
@@ -201,6 +229,8 @@ pub fn qr_svg(text: &str, ecc: QrEcc) -> Result<Zeroizing<String>, QrError> {
             .build(),
     ))
 }
+
+mod png_check;
 
 #[cfg(test)]
 pub(crate) mod tests;

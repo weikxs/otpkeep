@@ -48,29 +48,6 @@ fn a_plist_that_shares_a_little_is_still_read_as_a_plist() {
 }
 
 #[test]
-fn many_accounts_read_back_within_the_limits() {
-    let uris: Vec<KeyUri> = (0..2000u32)
-        .map(|i| KeyUri {
-            secret: SecretKey::from_bytes(i.to_be_bytes().repeat(5)).unwrap(),
-            spec: CodeSpec::default(),
-            counter: 0,
-            issuer: "Example Cloud".to_owned(),
-            account: format!("alex{i}@example.com"),
-        })
-        .collect();
-    let names: Vec<String> = (0..2000).map(|i| format!("Example Cloud {i}")).collect();
-    let items: Vec<GpExportItem<'_>> = names
-        .iter()
-        .zip(&uris)
-        .map(|(name, uri)| GpExportItem { name, uri })
-        .collect();
-
-    let export = write_secrets(&items);
-
-    assert_eq!(read_secrets(&export.bytes).unwrap().candidates.len(), 2000);
-}
-
-#[test]
 fn the_written_file_fits_the_buffer_sized_for_it() {
     let uris: Vec<KeyUri> = (1..=3u8)
         .map(|byte| KeyUri {
@@ -179,4 +156,71 @@ fn a_broken_binary_plist_is_not_recognized() {
         read_secrets(b"bplist00").err(),
         Some(GpError::NotRecognized)
     );
+}
+
+/// A binary plist of one empty string listed `count` times in the object table.
+fn many_objects(count: u64) -> Vec<u8> {
+    let mut bytes = b"bplist00".to_vec();
+    bytes.push(0x50);
+    let table = bytes.len() as u64;
+    bytes.extend((0..count).map(|_| 8u8));
+    bytes.extend([0u8; 6]);
+    bytes.extend([1, 1]);
+    bytes.extend(count.to_be_bytes());
+    bytes.extend(0u64.to_be_bytes());
+    bytes.extend(table.to_be_bytes());
+    bytes
+}
+
+#[test]
+fn a_plist_with_more_objects_than_values_allowed_is_refused_before_walking() {
+    use super::expansion::{Expanded, check_expansion};
+    let limit = Expanded {
+        events: 10,
+        text_bytes: 1024,
+    };
+
+    assert_eq!(check_expansion(&many_objects(10), limit), Ok(()));
+    assert_eq!(
+        check_expansion(&many_objects(11), limit),
+        Err(GpError::TooLarge)
+    );
+    assert_eq!(
+        read_secrets(&many_objects(super::MAX_PLIST_EVENTS + 1)).err(),
+        Some(GpError::TooLarge)
+    );
+}
+
+#[test]
+fn a_secrets_file_larger_than_any_export_is_refused_unread() {
+    let mut huge = b"bplist00".to_vec();
+    huge.resize(super::MAX_SECRETS_FILE_BYTES + 1, 0);
+
+    assert_eq!(read_secrets(&huge).err(), Some(GpError::TooLarge));
+}
+
+#[test]
+fn the_largest_import_round_trips_through_a_secrets_file() {
+    let count = crate::import::MAX_IMPORT_CANDIDATES;
+    let uris: Vec<KeyUri> = (0..count)
+        .map(|i| KeyUri {
+            secret: SecretKey::from_bytes(u32::try_from(i).unwrap().to_be_bytes().repeat(5))
+                .unwrap(),
+            spec: CodeSpec::default(),
+            counter: 0,
+            issuer: "Example Cloud".to_owned(),
+            account: format!("alex{i}@example.com"),
+        })
+        .collect();
+    let names: Vec<String> = (0..count).map(|i| format!("Example Cloud {i}")).collect();
+    let items: Vec<GpExportItem<'_>> = names
+        .iter()
+        .zip(&uris)
+        .map(|(name, uri)| GpExportItem { name, uri })
+        .collect();
+
+    let export = write_secrets(&items);
+
+    assert!(export.bytes.len() <= super::MAX_SECRETS_FILE_BYTES);
+    assert_eq!(read_secrets(&export.bytes).unwrap().candidates.len(), count);
 }
