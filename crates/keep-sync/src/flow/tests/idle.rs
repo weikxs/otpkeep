@@ -109,8 +109,15 @@ impl Connector for SlowRadio {
 }
 
 /// Device 1's sync window, allowing every request; device 2 syncs with it, writing `delay` apart from the
-/// moment data starts to flow. Returns both outcomes.
-async fn sync_with_writes_apart(delay: Duration) -> (WindowOutcome, Option<JoinOutcome>) {
+/// moment data starts to flow. Returns the window's outcome, how long the window took, and device 2's task.
+async fn sync_with_writes_apart(
+    delay: Duration,
+) -> (
+    WindowOutcome,
+    Duration,
+    tokio::task::JoinHandle<JoinOutcome>,
+) {
+    let started = tokio::time::Instant::now();
     let acceptor = Acceptor::new();
     let armed = Arc::new(AtomicBool::new(false));
     let radio = Route::Direct {
@@ -188,40 +195,34 @@ async fn sync_with_writes_apart(delay: Duration) -> (WindowOutcome, Option<JoinO
         .await
         .expect("the window outlived SESSION_MAX")
         .unwrap();
-    let join_outcome = tokio::time::timeout(Duration::from_secs(5), join_task)
-        .await
-        .ok()
-        .map(Result::unwrap);
-    (window_outcome, join_outcome)
+    (window_outcome, started.elapsed(), join_task)
 }
 
 #[tokio::test]
 async fn an_exchange_longer_than_data_idle_with_steady_traffic_completes() {
-    let started = tokio::time::Instant::now();
-
-    let (opened, joined) = sync_with_writes_apart(Duration::from_millis(250)).await;
+    let (opened, took, join_task) = sync_with_writes_apart(Duration::from_millis(250)).await;
+    let joined = tokio::time::timeout(Duration::from_secs(5), join_task)
+        .await
+        .expect("the joining side did not finish")
+        .unwrap();
 
     assert!(
-        started.elapsed() > Duration::from_millis(DATA_IDLE_MS),
-        "the exchange must outlast DATA_IDLE for this test to mean anything"
+        took > Duration::from_millis(DATA_IDLE_MS),
+        "the exchange must outlast DATA_IDLE for this test to mean anything: {took:?}"
     );
     assert!(matches!(opened, WindowOutcome::Synced { .. }), "{opened:?}");
-    assert!(
-        matches!(joined, Some(JoinOutcome::Synced { .. })),
-        "{joined:?}"
-    );
+    assert!(matches!(joined, JoinOutcome::Synced { .. }), "{joined:?}");
 }
 
 #[tokio::test]
 async fn a_peer_that_goes_silent_in_the_data_phase_still_times_out() {
-    let started = tokio::time::Instant::now();
-
-    let (opened, _) = sync_with_writes_apart(Duration::from_mins(1)).await;
+    let (opened, took, join_task) = sync_with_writes_apart(Duration::from_mins(1)).await;
+    join_task.abort();
 
     assert!(matches!(opened, WindowOutcome::Stopped(_)), "{opened:?}");
+    // DATA_IDLE, then at most LINGER to close the connection.
     assert!(
-        started.elapsed() < Duration::from_millis(DATA_IDLE_MS * 4),
-        "took {:?}",
-        started.elapsed()
+        took < Duration::from_millis(DATA_IDLE_MS * 4),
+        "took {took:?}"
     );
 }

@@ -270,6 +270,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         self.deadline = deadline;
     }
 
+    fn check_deadline(&self) -> Result<(), ChannelError> {
+        match self.deadline {
+            Some(deadline) if tokio::time::Instant::now() >= deadline => {
+                Err(ChannelError::TimedOut)
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The deadline set with [`Channel::set_deadline`].
     #[must_use]
     pub fn deadline(&self) -> Option<tokio::time::Instant> {
@@ -283,9 +292,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     /// Returns [`ChannelError::TooLarge`] or a connection error.
     pub async fn send(&mut self, message: &[u8]) -> Result<(), ChannelError> {
         match self.deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline, self.send_frames(message))
-                .await
-                .map_err(|_| ChannelError::TimedOut)?,
+            Some(deadline) => {
+                // A send that could finish at once would beat the timer: check the deadline first.
+                self.check_deadline()?;
+                tokio::time::timeout_at(deadline, self.send_frames(message))
+                    .await
+                    .map_err(|_| ChannelError::TimedOut)?
+            }
             None => self.send_frames(message).await,
         }
     }
@@ -340,6 +353,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     }
 
     async fn decrypt_frame(&mut self) -> Result<Zeroizing<Vec<u8>>, ChannelError> {
+        // Frames that are already waiting would beat the timer: steady traffic must not outlast the deadline.
+        self.check_deadline()?;
         let idle_until = self.idle.map(|idle| tokio::time::Instant::now() + idle);
         let until = idle_until.into_iter().chain(self.deadline).min();
         let frame = match until {
