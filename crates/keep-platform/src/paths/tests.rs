@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::{Os, data_dir_for};
+use super::{Os, data_dir_for, memory_keystore_requested_by};
 
 fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
     move |name| {
@@ -62,8 +62,10 @@ fn a_relative_or_empty_xdg_value_is_ignored() {
     );
 }
 
+// Tests are debug builds, which honour the test switches.
 #[test]
-fn the_override_wins_everywhere() {
+#[cfg(any(debug_assertions, feature = "test-switches"))]
+fn the_override_wins_everywhere_in_test_builds() {
     for (os, dir) in [
         (Os::MacOs, "/tmp/otpkeep-test/x"),
         (Os::Linux, "/tmp/otpkeep-test/x"),
@@ -103,4 +105,31 @@ fn absolute_follows_the_target_system_not_the_one_running_the_test() {
 fn no_home_means_no_directory() {
     assert_eq!(data_dir_for(Os::MacOs, env(&[])), None);
     assert_eq!(data_dir_for(Os::Windows, env(&[])), None);
+}
+
+#[test]
+fn a_relative_or_empty_local_app_data_is_ignored() {
+    for value in ["Demo\\Local", "", "C:"] {
+        assert_eq!(
+            data_dir_for(Os::Windows, env(&[("LOCALAPPDATA", value)])),
+            None,
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
+#[cfg(any(debug_assertions, feature = "test-switches"))]
+fn only_memory_asks_for_the_in_memory_keystore() {
+    assert!(memory_keystore_requested_by(env(&[(
+        "OTPKEEP_KEYSTORE",
+        "memory"
+    )])));
+    for value in ["system", "MEMORY", ""] {
+        assert!(!memory_keystore_requested_by(env(&[(
+            "OTPKEEP_KEYSTORE",
+            value
+        )])));
+    }
+    assert!(!memory_keystore_requested_by(env(&[])));
 }

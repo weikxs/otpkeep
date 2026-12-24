@@ -2,8 +2,18 @@
 
 use std::path::PathBuf;
 
-/// Environment variable that points OTPKeep at another data directory (tests use one under `/tmp`).
+/// Environment variable that points OTPKeep at another data directory (tests use one under `/tmp`). Only
+/// honoured when [`TEST_SWITCHES`] is on.
 pub const DATA_DIR_OVERRIDE: &str = "OTPKEEP_DATA_DIR";
+
+/// Environment variable that, set to `memory`, makes OTPKeep use an empty in-memory keystore instead of the
+/// system one. Only honoured when [`TEST_SWITCHES`] is on.
+pub const KEYSTORE_OVERRIDE: &str = "OTPKEEP_KEYSTORE";
+
+/// Whether this build honours the test switches [`DATA_DIR_OVERRIDE`] and [`KEYSTORE_OVERRIDE`]: in debug
+/// builds (development, `cargo test`), or with the `test-switches` feature. A release build ignores them, so
+/// nothing in the environment can point an installed OTPKeep at other data or at a keystore that forgets.
+pub const TEST_SWITCHES: bool = cfg!(any(debug_assertions, feature = "test-switches"));
 
 /// A desktop operating system.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +46,16 @@ pub fn data_dir() -> Option<PathBuf> {
     data_dir_for(Os::current(), |name| std::env::var(name).ok())
 }
 
+/// Whether the in-memory keystore was asked for with [`KEYSTORE_OVERRIDE`] (and this build honours it).
+#[must_use]
+pub fn memory_keystore_requested() -> bool {
+    memory_keystore_requested_by(|name| std::env::var(name).ok())
+}
+
+fn memory_keystore_requested_by(var: impl Fn(&str) -> Option<String>) -> bool {
+    TEST_SWITCHES && var(KEYSTORE_OVERRIDE).as_deref() == Some("memory")
+}
+
 /// Whether `path` is absolute by `os`'s rules, whichever system runs this (so every system can be tested
 /// anywhere): `/…` on macOS and Linux; a drive (`C:\…`) or a network path (`\\server\…`) on Windows.
 fn is_absolute_on(os: Os, path: &str) -> bool {
@@ -55,21 +75,20 @@ fn is_absolute_on(os: Os, path: &str) -> bool {
 /// The data directory on `os`, reading the environment through `var`.
 ///
 /// Windows uses the local, not the roaming, application data: the data key does not roam with the profile, so
-/// a roamed vault could not be opened anyway.
+/// a roamed vault could not be opened anyway. Every variable must hold an absolute path; others are ignored.
 pub fn data_dir_for(os: Os, var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let absolute = |name: &str| {
         var(name)
             .filter(|v| is_absolute_on(os, v))
             .map(PathBuf::from)
     };
-    if let Some(dir) = absolute(DATA_DIR_OVERRIDE) {
+    if let Some(dir) = absolute(DATA_DIR_OVERRIDE).filter(|_| TEST_SWITCHES) {
         return Some(dir);
     }
     match os {
         Os::MacOs => absolute("HOME").map(|home| home.join("Library/Application Support/OTPKeep")),
-        Os::Windows => var("LOCALAPPDATA")
-            .filter(|v| !v.is_empty())
-            .map(|local| PathBuf::from(local).join("OTPKeep")),
+        // A relative value would put the data wherever the app happens to start.
+        Os::Windows => absolute("LOCALAPPDATA").map(|local| local.join("OTPKeep")),
         Os::Linux => absolute("XDG_DATA_HOME")
             .or_else(|| absolute("HOME").map(|home| home.join(".local/share")))
             .map(|data| data.join("otpkeep")),

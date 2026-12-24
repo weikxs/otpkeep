@@ -7,6 +7,11 @@ rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Honour OTPKEEP_DATA_DIR and OTPKEEP_KEYSTORE in a release build, for checks that run release binaries
+# against throwaway data. Debug builds always honour them; shipped builds must not enable this.
+test-switches = []
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"

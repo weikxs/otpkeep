@@ -203,7 +203,7 @@ otpkeep code "example vpn" | some-vpn-client --otp-stdin
 | macOS | `~/Library/Application Support/OTPKeep/app.sock` |
 | Linux | `$XDG_DATA_HOME/otpkeep/app.sock`（默认 `~/.local/share/otpkeep/app.sock`） |
 | Windows | 暂无 |
-| 设置了 `OTPKEEP_DATA_DIR` | `$OTPKEEP_DATA_DIR/app.sock` |
+| 设置了 `OTPKEEP_DATA_DIR`（开发版） | `$OTPKEEP_DATA_DIR/app.sock` |
 
 - Unix 域流式套接字。所在目录权限为 `0700`，套接字为 `0600`：只有运行 App 的用户能连接。
 - **每个连接一个请求：** 发送一行以换行结尾的 JSON，读回一行；之后 App 关闭连接。
