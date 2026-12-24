@@ -289,16 +289,18 @@ impl LanWindow {
             {
                 self.close(CloseReason::Expired)
             }
-            WindowStatus::Closed(_) | WindowStatus::Waiting => None,
+            WindowStatus::AwaitingPerson | WindowStatus::Exchanging if session_over => {
+                self.close(CloseReason::SessionTimeout)
+            }
+            // In the data phase the session reports no progress here: each side's channel times out a silent
+            // peer after `DATA_IDLE`, which ends the connection's task, and `SESSION_MAX` above bounds it.
+            WindowStatus::Closed(_) | WindowStatus::Waiting | WindowStatus::Exchanging => None,
             WindowStatus::Handshaking => {
                 if since(self.accepted_ms) >= self.timers.handshake_ms {
                     self.current = None;
                     self.status = WindowStatus::Waiting;
                 }
                 None
-            }
-            WindowStatus::AwaitingPerson | WindowStatus::Exchanging if session_over => {
-                self.close(CloseReason::SessionTimeout)
             }
             WindowStatus::AwaitingPerson => {
                 let (limit, reason) = match self.kind {
@@ -309,9 +311,6 @@ impl LanWindow {
                     .then(|| self.close(reason))
                     .flatten()
             }
-            // The session reports no progress here: each side's channel times out a silent peer after
-            // `DATA_IDLE`, which ends the connection's task, and `SESSION_MAX` above bounds the whole session.
-            WindowStatus::Exchanging => None,
         }
     }
 
