@@ -70,12 +70,12 @@ fn decode_luma(bytes: &[u8]) -> Result<GrayImage, QrError> {
         return Err(QrError::NotAnImage);
     }
     reader.limits(decode_limits());
-    let decoder = reader.into_decoder().map_err(image_error)?;
+    let decoder = reader.into_decoder().map_err(|error| image_error(&error))?;
     let (width, height) = decoder.dimensions();
     if !fits(width, height, decoder.total_bytes()) {
         return Err(QrError::TooLarge);
     }
-    let image = DynamicImage::from_decoder(decoder).map_err(image_error)?;
+    let image = DynamicImage::from_decoder(decoder).map_err(|error| image_error(&error))?;
     let luma = image.to_luma8();
     wipe(image);
     Ok(luma)
@@ -98,7 +98,7 @@ fn fits(width: u32, height: u32, decoded_bytes: u64) -> bool {
         && decoded_bytes <= MAX_DECODED_BYTES
 }
 
-fn image_error(error: ImageError) -> QrError {
+fn image_error(error: &ImageError) -> QrError {
     match error {
         ImageError::Limits(_) => QrError::TooLarge,
         _ => QrError::NotAnImage,

@@ -1,6 +1,6 @@
 #![no_main]
 //! The import preview sorts and fits any accounts: every candidate lands in exactly one list, cut to OTPKeep's
-//! limits, and the default choice commits without error.
+//! limits, and committing the default choice never panics.
 use keep_passcode::{CodeSpec, SecretKey};
 use keep_transfer::import::{Candidate, Choice, Origin, commit_import, preview};
 use keep_vault::VaultDoc;

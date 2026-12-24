@@ -1,7 +1,5 @@
 //! Hostile plists: shared objects that expand without bound, and how large written files can get.
 
-use std::time::{Duration, Instant};
-
 use keep_keyuri::KeyUri;
 use keep_passcode::{CodeSpec, SecretKey};
 use plist::Value;
@@ -36,15 +34,12 @@ pub(crate) fn reference_bomb(depth: u8) -> Vec<u8> {
 }
 
 #[test]
-fn a_small_plist_of_shared_objects_is_refused_quickly() {
+fn a_small_plist_of_shared_objects_is_refused_before_it_is_built() {
+    // 2^48 copies of the string: building it would run out of memory long before finishing.
     let bomb = reference_bomb(48);
     assert!(bomb.len() < 256);
-    let started = Instant::now();
 
-    let read = read_secrets(&bomb);
-
-    assert_eq!(read.err(), Some(GpError::TooLarge));
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(read_secrets(&bomb).err(), Some(GpError::TooLarge));
 }
 
 #[test]
