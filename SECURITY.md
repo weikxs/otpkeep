@@ -50,7 +50,7 @@ These are every place where OTPKeep listens or connects:
 | TCP session for pairing and sync | only while a pairing or sync window is open | local network |
 | Bluetooth LE L2CAP channel (macOS) | only while a pairing or sync window is open | nearby devices |
 | Browser management page | only while you have it open | loopback only, every request needs the page's token |
-| Local script socket (`otpkeep code` asking the running app) | off by default; can be turned on in settings | this computer only (a local socket in your data folder; macOS and Linux) |
+| Local script socket (`otpkeep code` asking the running app) | on by default when the vault is opened with the system keystore, off when it uses a master password; can be changed in settings | this computer only (a local socket in your data folder; macOS and Linux) |
 
 ## Release packages and macOS
 
