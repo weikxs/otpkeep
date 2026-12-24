@@ -185,7 +185,12 @@ mod imp {
         UnixStream::connect(dir.join(INSTANCE_FILE))
             .and_then(|mut stream| {
                 stream.set_write_timeout(Some(WAIT))?;
-                stream.write_all(REQUEST)
+                stream.write_all(REQUEST)?;
+                // Stay connected until the app has read the request and hung up (or a short while), so it
+                // does not meet a connection that is already closed.
+                stream.set_read_timeout(Some(WAIT))?;
+                let _ = stream.read(&mut [0u8; 1]);
+                Ok(())
             })
             .is_ok()
     }
