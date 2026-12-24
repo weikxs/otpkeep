@@ -265,3 +265,26 @@ fn transfer_codes_become_candidates_with_code_and_position() {
         "Example Cloud"
     );
 }
+
+#[test]
+fn a_repeated_secret_points_at_the_fresh_candidate_that_has_it() {
+    let doc = with_entry("Existing", 9);
+    let candidates = vec![
+        candidate("a", 1),
+        candidate("b", 2),
+        candidate("c", 9),
+        candidate("again b", 2),
+        candidate("again a", 1),
+    ];
+
+    let p = preview(candidates, &doc);
+
+    let titles: Vec<&str> = p.fresh.iter().map(|f| f.candidate.title.as_str()).collect();
+    assert_eq!(titles, ["a", "b"]);
+    let repeats: Vec<(Option<usize>, bool)> = p
+        .duplicates
+        .iter()
+        .map(|d| (d.same_as_fresh, d.existing.is_some()))
+        .collect();
+    assert_eq!(repeats, [(None, true), (Some(1), false), (Some(0), false)]);
+}

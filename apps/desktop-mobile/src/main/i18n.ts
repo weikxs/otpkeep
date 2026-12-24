@@ -299,6 +299,8 @@ const zh = {
     ISSUER_TOO_LONG: "服务商名称太长",
     ACCOUNT_TOO_LONG: "账号名称太长",
     CHOICE_MISMATCH: "选择与预览不符，请重新读取",
+    TEXT_TOO_LONG: "粘贴的内容太长，请分几次导入",
+    SOURCE_TOO_LARGE: "账号太多，一次导入不了，请分成几个文件",
   } as Record<string, string>,
   secretInvalid: (position: string, found: string) =>
     `密钥第 ${position} 个字符“${found}”不合法。密钥只含字母 A–Z 和数字 2–7${"01890".includes(found) ? "；数字 0、1、8、9 常是字母 O、I、B、G 看错了" : ""}`,
@@ -377,6 +379,8 @@ const en: MainStrings = {
     ISSUER_TOO_LONG: "The service name is too long",
     ACCOUNT_TOO_LONG: "The account name is too long",
     CHOICE_MISMATCH: "The selection does not match the preview; read it again",
+    TEXT_TOO_LONG: "The pasted text is too long; import it in smaller parts",
+    SOURCE_TOO_LARGE: "Too many accounts to import at once; split them into smaller files",
   },
   search: "Search names, accounts, notes or tags",
   add: "Add",

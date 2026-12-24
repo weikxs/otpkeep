@@ -6,14 +6,17 @@ use keep_keyuri::{KeyUriFault, SheetProblemKind, read_sheet};
 use zeroize::Zeroizing;
 
 use crate::backup::{BackupError, read_backup};
-use crate::goldenpassport::{GpRead, read_accounts_json, read_secrets};
-use crate::import::{Candidate, from_migration, from_sheet};
+use crate::goldenpassport::{GpError, GpRead, read_accounts_json, read_secrets};
+use crate::import::{Candidate, MAX_IMPORT_CANDIDATES, from_migration, from_sheet};
 use crate::migration::{MigrationFault, Unsupported, decode_migration_link};
 use crate::qr::{QrError, decode_qr_image};
 
 const SEALED_MAGIC: &[u8] = b"OKV\0";
 const BINARY_PLIST_MAGIC: &[u8] = b"bplist";
 const TRANSFER_SCHEME: &str = "otpauth-migration://";
+/// The longest text read at once, pasted or from a file: room for [`MAX_IMPORT_CANDIDATES`] links with titles
+/// and notes.
+pub const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 
 /// The accounts of a source, and what had to be left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +77,10 @@ pub enum SourceError {
     /// A picture too large to search for codes.
     #[error("the image is too large to read")]
     ImageTooLarge,
+    /// More text than [`MAX_TEXT_BYTES`], more accounts than [`MAX_IMPORT_CANDIDATES`], or a file that expands
+    /// to more than its format ever holds.
+    #[error("this is too large to import at once; split it into smaller parts")]
+    TooLarge,
     /// Not a format OTPKeep knows.
     #[error(
         "OTPKeep cannot read this; expected an OTPKeep backup, GoldenPassport data, a list of \
@@ -87,8 +94,13 @@ pub enum SourceError {
 ///
 /// # Errors
 ///
-/// Returns [`SourceError`] when nothing of the source can be read.
+/// Returns [`SourceError`] when nothing of the source can be read, and [`SourceError::TooLarge`] when it holds
+/// more accounts than [`MAX_IMPORT_CANDIDATES`].
 pub fn read_source(bytes: &[u8], backup_password: Option<&str>) -> Result<Source, SourceError> {
+    within_limit(read_any(bytes, backup_password)?)
+}
+
+fn read_any(bytes: &[u8], backup_password: Option<&str>) -> Result<Source, SourceError> {
     if bytes.starts_with(SEALED_MAGIC) {
         let password = backup_password.ok_or(SourceError::NeedsPassword)?;
         let candidates = read_backup(bytes, password).map_err(SourceError::Backup)?;
@@ -100,7 +112,7 @@ pub fn read_source(bytes: &[u8], backup_password: Option<&str>) -> Result<Source
     if bytes.starts_with(BINARY_PLIST_MAGIC) {
         return read_secrets(bytes)
             .map(goldenpassport)
-            .map_err(|_| SourceError::Unknown);
+            .map_err(goldenpassport_error);
     }
     match decode_qr_image(bytes) {
         Ok(texts) => return Ok(read_texts(texts.iter().map(|t| t.as_str()))),
@@ -111,15 +123,37 @@ pub fn read_source(bytes: &[u8], backup_password: Option<&str>) -> Result<Source
     if text.trim_start().starts_with(['[', '{']) {
         return read_accounts_json(bytes)
             .map(goldenpassport)
-            .map_err(|_| SourceError::Unknown);
+            .map_err(goldenpassport_error);
     }
-    Ok(read_text(text))
+    read_text(text)
 }
 
 /// Reads pasted or typed text: one link, several lines of links (with `# title` comments) or transfer codes.
-#[must_use]
-pub fn read_text(text: &str) -> Source {
-    read_texts(text.lines())
+///
+/// # Errors
+///
+/// Returns [`SourceError::TooLarge`] for text longer than [`MAX_TEXT_BYTES`] or with more accounts than
+/// [`MAX_IMPORT_CANDIDATES`].
+pub fn read_text(text: &str) -> Result<Source, SourceError> {
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(SourceError::TooLarge);
+    }
+    within_limit(read_texts(text.lines()))
+}
+
+/// The source, unless it brings more accounts than one import may.
+fn within_limit(source: Source) -> Result<Source, SourceError> {
+    if source.candidates.len() > MAX_IMPORT_CANDIDATES {
+        return Err(SourceError::TooLarge);
+    }
+    Ok(source)
+}
+
+fn goldenpassport_error(error: GpError) -> SourceError {
+    match error {
+        GpError::TooLarge => SourceError::TooLarge,
+        GpError::NotRecognized => SourceError::Unknown,
+    }
 }
 
 fn goldenpassport(read: GpRead) -> Source {
@@ -138,10 +172,13 @@ fn goldenpassport(read: GpRead) -> Source {
 
 /// Lines of a text or texts of QR codes: transfer codes where they appear, links otherwise.
 fn read_texts<'a>(texts: impl Iterator<Item = &'a str>) -> Source {
-    let mut sheet = Zeroizing::new(String::new());
+    let texts: Vec<&str> = texts.collect();
+    // Sized up front: a growing buffer would leave copies of the links behind in freed memory.
+    let capacity = texts.iter().map(|text| text.len() + 1).sum();
+    let mut sheet = Zeroizing::new(String::with_capacity(capacity));
     let mut batches = Vec::new();
     let mut skipped = Vec::new();
-    for (index, text) in texts.enumerate() {
+    for (index, text) in texts.into_iter().enumerate() {
         // Transfer codes are read here; their lines stay empty in the sheet so line numbers still match.
         if let Some(code) = transfer_code(text) {
             match decode_migration_link(code) {
@@ -187,10 +224,21 @@ fn read_texts<'a>(texts: impl Iterator<Item = &'a str>) -> Source {
 
 /// The transfer code in a line, also with words around it.
 fn transfer_code(line: &str) -> Option<&str> {
-    let start = line.to_ascii_lowercase().find(TRANSFER_SCHEME)?;
+    let start = find_ignoring_ascii_case(line, TRANSFER_SCHEME)?;
     let code = &line[start..];
     Some(code.split_whitespace().next().unwrap_or(code))
 }
 
+/// Where `needle` (ASCII) first appears in `text`, ignoring ASCII case. The line holds secrets, so it is searched
+/// in place rather than through a lower-case copy that would stay behind in memory.
+fn find_ignoring_ascii_case(text: &str, needle: &str) -> Option<usize> {
+    let (haystack, needle) = (text.as_bytes(), needle.as_bytes());
+    let last = haystack.len().checked_sub(needle.len())?;
+    // A match starts with an ASCII byte, so the position is always a character boundary of `text`.
+    (0..=last).find(|&at| haystack[at..at + needle.len()].eq_ignore_ascii_case(needle))
+}
+
+#[cfg(test)]
+mod limit_tests;
 #[cfg(test)]
 mod tests;

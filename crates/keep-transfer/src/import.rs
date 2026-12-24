@@ -3,19 +3,25 @@
 //! Imports only add entries: nothing existing is changed or removed. Values longer than OTPKeep allows are cut
 //! in the preview, with a note, so the final commit cannot fail half-way through.
 
+use std::collections::{HashMap, HashSet};
+
 use keep_passcode::{CodeSpec, SecretKey};
 use keep_vault::edit::{
     EditError, NAME_MAX_CHARS, NOTE_MAX_CHARS, NewEntry, TAG_MAX_CHARS, TAGS_MAX, TITLE_MAX_CHARS,
-    add_entry, find_duplicate,
+    add_entry,
 };
 use keep_vault::{EntryId, Hlc, VaultDoc};
 
 mod sources;
 
-pub use sources::{from_link, from_migration, from_sheet};
+#[cfg(test)]
+pub(crate) use sources::from_link;
+pub use sources::{from_migration, from_sheet};
 
 /// Name used when an account has no name, no service and no account name.
 const FALLBACK_TITLE: &str = "OTP";
+/// The most accounts one import may bring. Far more than anyone has, and small enough to preview at once.
+pub const MAX_IMPORT_CANDIDATES: usize = 10_000;
 
 /// Where a candidate came from in its source, for messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,44 +149,87 @@ pub enum ImportError {
     Edit(#[from] EditError),
 }
 
+/// How one fitted candidate is sorted.
+enum Sorted {
+    Fresh {
+        title_taken: bool,
+    },
+    Duplicate {
+        existing: Option<EntryId>,
+        same_as_fresh: Option<usize>,
+    },
+}
+
 /// Sorts candidates into new accounts and duplicates, and fits them to OTPKeep's limits.
+///
+/// The vault's secrets and names are looked up in maps built once, so the work grows with the number of
+/// candidates plus the number of entries, not with their product. The maps borrow the secrets; nothing is copied.
 #[must_use]
 pub fn preview(candidates: Vec<Candidate>, doc: &VaultDoc) -> ImportPreview {
+    let fitted: Vec<(Candidate, Vec<Lost>)> = candidates.into_iter().map(fit).collect();
+    let sorted = sort(&fitted, doc);
     let mut fresh: Vec<Fresh> = Vec::new();
     let mut duplicates = Vec::new();
-    for (position, candidate) in candidates.into_iter().enumerate() {
-        let (candidate, lost) = fit(candidate);
-        let existing = find_duplicate(doc, &candidate.secret);
-        let same_as_fresh = fresh
-            .iter()
-            .position(|f| f.candidate.secret.expose() == candidate.secret.expose());
-        if existing.is_some() || same_as_fresh.is_some() {
-            duplicates.push(Duplicate {
+    for (position, ((candidate, lost), sorted)) in fitted.into_iter().zip(sorted).enumerate() {
+        match sorted {
+            Sorted::Fresh { title_taken } => fresh.push(Fresh {
+                candidate,
+                title_taken,
+                lost,
+                position,
+            }),
+            Sorted::Duplicate {
+                existing,
+                same_as_fresh,
+            } => duplicates.push(Duplicate {
                 candidate,
                 existing,
                 same_as_fresh,
                 lost,
                 position,
-            });
-            continue;
+            }),
         }
-        let title = candidate.title.to_lowercase();
-        let title_taken = doc
-            .entries
-            .iter()
-            .any(|e| e.title.value.to_lowercase() == title);
-        fresh.push(Fresh {
-            candidate,
-            title_taken,
-            lost,
-            position,
-        });
     }
     ImportPreview {
         fresh,
         duplicates,
         based_on: doc.clock,
     }
+}
+
+/// Sorts each fitted candidate: a duplicate of a vault entry (the first with the secret, trash included) or of
+/// an earlier fresh candidate, or fresh, noting whether an entry already has its name (ignoring case).
+fn sort(fitted: &[(Candidate, Vec<Lost>)], doc: &VaultDoc) -> Vec<Sorted> {
+    let mut in_vault: HashMap<&[u8], EntryId> = HashMap::with_capacity(doc.entries.len());
+    for entry in &doc.entries {
+        in_vault
+            .entry(entry.key.value.secret.expose())
+            .or_insert(entry.id);
+    }
+    let titles: HashSet<String> = doc
+        .entries
+        .iter()
+        .map(|e| e.title.value.to_lowercase())
+        .collect();
+    let mut fresh_at: HashMap<&[u8], usize> = HashMap::new();
+    fitted
+        .iter()
+        .map(|(candidate, _)| {
+            let secret = candidate.secret.expose();
+            let existing = in_vault.get(secret).copied();
+            let same_as_fresh = fresh_at.get(secret).copied();
+            if existing.is_some() || same_as_fresh.is_some() {
+                return Sorted::Duplicate {
+                    existing,
+                    same_as_fresh,
+                };
+            }
+            fresh_at.insert(secret, fresh_at.len());
+            Sorted::Fresh {
+                title_taken: titles.contains(&candidate.title.to_lowercase()),
+            }
+        })
+        .collect()
 }
 
 /// Adds the chosen candidates, in their original order, all or nothing.

@@ -4,7 +4,8 @@ use image::{GrayImage, ImageFormat, Luma};
 use qrcode::{Color, QrCode};
 
 use super::{
-    MAX_IMAGE_SIDE, QrEcc, QrError, SCAN_SIDE, decode_qr_image, decode_qr_luma, qr_svg, scan_size,
+    MAX_DECODED_BYTES, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE, QrEcc, QrError, SCAN_SIDE,
+    decode_qr_image, decode_qr_luma, fits, qr_svg, scan_size,
 };
 
 const LINK: &str =
@@ -131,7 +132,7 @@ fn a_google_export_survives_being_drawn_and_scanned() {
     use keep_passcode::{CodeSpec, SecretKey};
 
     use crate::migration::{
-        BATCH_BUDGET_BYTES, ExportItem, MigrationCollector, decode_migration_link, encode_migration,
+        BATCH_BUDGET_BYTES, ExportItem, decode_migration_link, encode_migration,
     };
     let secrets: Vec<SecretKey> = (1..=25u8)
         .map(|b| SecretKey::from_bytes(vec![b; 20]).unwrap())
@@ -150,17 +151,24 @@ fn a_google_export_survives_being_drawn_and_scanned() {
         .collect();
     let export = encode_migration(&items, BATCH_BUDGET_BYTES).unwrap();
 
-    let mut collector = MigrationCollector::default();
-    for link in export.links.iter().rev() {
-        let scanned = decode_qr_image(&png(&picture(&[link], 3))).unwrap();
-        collector = collector
-            .with(decode_migration_link(&scanned[0]).unwrap())
-            .0;
-    }
+    let mut batches: Vec<_> = export
+        .links
+        .iter()
+        .rev()
+        .map(|link| {
+            let scanned = decode_qr_image(&png(&picture(&[link], 3))).unwrap();
+            decode_migration_link(&scanned[0]).unwrap()
+        })
+        .collect();
+    batches.sort_by_key(|batch| batch.batch_index);
 
-    let status = &collector.groups()[0];
-    assert!(status.complete, "{status:?}");
-    let back = collector.take(status.batch_id).unwrap();
+    assert!(batches.len() > 1);
+    assert!(
+        batches
+            .iter()
+            .all(|b| b.batch_size as usize == batches.len())
+    );
+    let back: Vec<_> = batches.iter().flat_map(|b| &b.items).collect();
     assert_eq!(back.len(), 25);
     assert_eq!(back[24].account, "alex25@example.com");
 }
@@ -220,4 +228,33 @@ fn every_code_of_a_large_screenshot_is_read() {
 
     let found: Vec<&str> = found.iter().map(|t| t.as_str()).collect();
     assert_eq!(found, texts);
+}
+
+#[test]
+fn only_pictures_whose_pixels_fit_in_memory_are_decoded() {
+    let side = u32::try_from(MAX_IMAGE_PIXELS.isqrt()).unwrap();
+    let rgba8 = |w: u32, h: u32| u64::from(w) * u64::from(h) * 4;
+
+    assert!(fits(side, side, rgba8(side, side)));
+    assert!(
+        !fits(side + 1, side, rgba8(side + 1, side)),
+        "too many pixels"
+    );
+    assert!(
+        !fits(MAX_IMAGE_SIDE + 1, 1, rgba8(MAX_IMAGE_SIDE + 1, 1)),
+        "too wide"
+    );
+    assert!(
+        !fits(3000, 3000, 3000 * 3000 * 8),
+        "16-bit samples need too much memory"
+    );
+    assert!(MAX_DECODED_BYTES >= rgba8(side, side));
+}
+
+#[test]
+fn a_damaged_picture_is_not_an_image() {
+    let mut bytes = png(&picture(&[LINK], 2));
+    bytes.truncate(bytes.len() / 2);
+
+    assert_eq!(decode_qr_image(&bytes).err(), Some(QrError::NotAnImage));
 }

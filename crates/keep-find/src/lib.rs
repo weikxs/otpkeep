@@ -18,9 +18,6 @@ use syllable::Readings;
 const RECENT_BONUS: u32 = 100;
 /// Score added for a pinned entry.
 const PINNED_BONUS: u32 = 50;
-/// Characters shown on each side of a note match.
-const SNIPPET_CONTEXT_CHARS: usize = 20;
-const ELLIPSIS: char = '…';
 
 /// Which field a match is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -65,14 +62,11 @@ pub struct FindHit {
     pub score: u32,
     /// Matched original-character ranges per field.
     pub matched: Vec<(FieldKind, Vec<Range<usize>>)>,
-    /// When the note matched: the text around the first match.
-    pub note_snippet: Option<String>,
 }
 
 struct Record {
     entry: EntryId,
     pinned: bool,
-    note: String,
     fields: Vec<(FieldKind, Prepared)>,
 }
 
@@ -91,7 +85,6 @@ impl FindIndex {
             .map(|e| Record {
                 entry: e.id,
                 pinned: e.pinned.value,
-                note: e.note.value.clone(),
                 fields: vec![
                     (
                         FieldKind::Title,
@@ -159,37 +152,12 @@ impl Record {
         if self.pinned {
             score += PINNED_BONUS;
         }
-        let note_snippet = matched
-            .iter()
-            .find(|(k, _)| *k == FieldKind::Note)
-            .and_then(|(_, ranges)| ranges.first())
-            .map(|first| snippet(&self.note, first));
         Some(FindHit {
             entry: self.entry,
             score,
             matched,
-            note_snippet,
         })
     }
-}
-
-/// The note around `range`, on one line, with an ellipsis where text was cut.
-fn snippet(note: &str, range: &Range<usize>) -> String {
-    let chars: Vec<char> = note
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .collect();
-    let from = range.start.saturating_sub(SNIPPET_CONTEXT_CHARS);
-    let to = (range.end + SNIPPET_CONTEXT_CHARS).min(chars.len());
-    let mut out = String::new();
-    if from > 0 {
-        out.push(ELLIPSIS);
-    }
-    out.extend(&chars[from..to]);
-    if to < chars.len() {
-        out.push(ELLIPSIS);
-    }
-    out
 }
 
 #[cfg(test)]

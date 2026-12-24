@@ -56,14 +56,15 @@ impl SkewedGridLocation {
         /* Rotate each capstone so that corner 0 is top-left with respect
          * to the grid.
          */
-        rotate_capstone(&mut group.0, &h0, &hd);
-        rotate_capstone(&mut group.1, &h0, &hd);
-        rotate_capstone(&mut group.2, &h0, &hd);
+        // OTPKeep patch: a degenerate capstone or timing scan rejects the group instead of panicking.
+        rotate_capstone(&mut group.0, &h0, &hd)?;
+        rotate_capstone(&mut group.1, &h0, &hd)?;
+        rotate_capstone(&mut group.2, &h0, &hd)?;
 
         /* Check the timing pattern. This doesn't require a perspective
          * transform.
          */
-        let grid_size = measure_timing_pattern(img, &group);
+        let grid_size = measure_timing_pattern(img, &group)?;
 
         /* Make an estimate based for the alignment pattern based on extending
          * lines from capstones A and C.
@@ -164,18 +165,17 @@ where
     Some(jiggle_perspective(img, initial, grid_size))
 }
 
-fn rotate_capstone(cap: &mut CapStone, h0: &Point, hd: &Point) {
+fn rotate_capstone(cap: &mut CapStone, h0: &Point, hd: &Point) -> Option<()> {
     let (best_idx, _) = cap
         .corners
         .iter()
         .enumerate()
-        .min_by_key(|(_, a)| (a.x - h0.x) * (-hd.y) + (a.y - h0.y) * hd.x)
-        .expect("corners cannot be empty");
+        .min_by_key(|(_, a)| (a.x - h0.x) * (-hd.y) + (a.y - h0.y) * hd.x)?;
 
     /* Rotate the capstone */
     cap.corners.rotate_left(best_idx);
-    cap.c = geometry::Perspective::create(&cap.corners, 7.0, 7.0)
-        .expect("rotated perspective can't fail");
+    cap.c = geometry::Perspective::create(&cap.corners, 7.0, 7.0)?;
+    Some(())
 }
 
 //* Try the measure the timing pattern for a given QR code. This does
@@ -187,7 +187,7 @@ fn rotate_capstone(cap: &mut CapStone, h0: &Point, hd: &Point) {
 // * which is nearest the centre of the code. Using these points, we do
 // * a horizontal and a vertical timing scan.
 // */
-fn measure_timing_pattern<S>(img: &PreparedImage<S>, caps: &CapStoneGroup) -> usize
+fn measure_timing_pattern<S>(img: &PreparedImage<S>, caps: &CapStoneGroup) -> Option<usize>
 where
     S: ImageBuffer,
 {
@@ -203,19 +203,39 @@ where
     let scan = cmp::max(hscan, vscan);
 
     /* Choose the nearest allowable grid size */
-    assert!(scan >= 1);
+    // OTPKeep patch: a degenerate group finds no timing pattern at all; reject it instead of asserting.
+    if scan < 1 {
+        return None;
+    }
     let size = scan + 13;
     let ver = (size as f64 - 15.0).floor() as usize / 4;
-    ver * 4 + 17
+    Some(ver * 4 + 17)
+}
+
+/// OTPKeep patch: a point clamped into the image, as `get_pixel_at_point` reads it.
+fn clamp_to_image<S>(img: &PreparedImage<S>, p: &Point) -> Point
+where
+    S: ImageBuffer,
+{
+    let max_x = i32::try_from(img.width().saturating_sub(1)).unwrap_or(i32::MAX);
+    let max_y = i32::try_from(img.height().saturating_sub(1)).unwrap_or(i32::MAX);
+    Point {
+        x: p.x.clamp(0, max_x),
+        y: p.y.clamp(0, max_y),
+    }
 }
 
 fn timing_scan<S>(img: &PreparedImage<S>, p0: &Point, p1: &Point) -> usize
 where
     S: ImageBuffer,
 {
+    // OTPKeep patch: a degenerate capstone maps the ends far outside the image (up to the i32 limits), where
+    // the scan would overflow and run for billions of steps. Every pixel it reads is clamped into the image
+    // anyway, so clamping the ends keeps what it sees and bounds it by the image size.
+    let (p0, p1) = (clamp_to_image(img, p0), clamp_to_image(img, p1));
     let mut count = 0;
     let mut previous = None;
-    for p in geometry::BresenhamScan::new(p0, p1) {
+    for p in geometry::BresenhamScan::new(&p0, &p1) {
         let pixel = img.get_pixel_at_point(p);
         if let Some(previous) = previous {
             if previous != pixel {
@@ -244,18 +264,20 @@ where
     let a = c0.c.map(u, v + 1.0);
     let (u, v) = c2.c.unmap(&align_seed);
     let c = c2.c.map(u + 1.0, v);
-    let size_estimate = ((a.x - align_seed.x) * -(c.y - align_seed.y)
-        + (a.y - align_seed.y) * (c.x - align_seed.x))
-        .unsigned_abs() as usize;
+    let size_estimate = alignment_size_estimate(img, align_seed, a, c);
+    // OTPKeep patch: the spiral never needs to reach further than across the image.
+    let max_step = 2 * cmp::max(img.width(), img.height());
 
     /* Spiral outwards from the estimate point until we find something
      * roughly the right size. Don't look too far from the estimate
      * point.
      */
     let mut dir = 0;
-    let mut step_size = 1;
+    let mut step_size: usize = 1;
 
-    while step_size * step_size < size_estimate * 100 {
+    while step_size.saturating_mul(step_size) < size_estimate.saturating_mul(100)
+        && step_size <= max_step
+    {
         const DX_MAP: [i32; 4] = [1, 0, -1, 0];
         const DY_MAP: [i32; 4] = [0, -1, 0, 1];
         for _pass in 0..step_size {
@@ -276,8 +298,8 @@ where
                 }
             }
 
-            align_seed.x += DX_MAP[dir];
-            align_seed.y += DY_MAP[dir];
+            align_seed.x = align_seed.x.saturating_add(DX_MAP[dir]);
+            align_seed.y = align_seed.y.saturating_add(DY_MAP[dir]);
         }
 
         // Cycle directions
@@ -287,6 +309,27 @@ where
         }
     }
     None
+}
+
+/// The expected pixel area of one module near the alignment pattern, from the seed and its neighbours one module
+/// away.
+///
+/// OTPKeep patch: the neighbours come from capstone perspectives and may be clamped to the i32 limits, so the
+/// area is computed in i128 and capped at the largest module a whole code (at least 21 modules across) can have
+/// in this image. That bounds the spiral search, which grows with the estimate, by the image size.
+fn alignment_size_estimate<S>(img: &PreparedImage<S>, seed: Point, a: Point, c: Point) -> usize
+where
+    S: ImageBuffer,
+{
+    const MIN_GRID_SIZE: usize = 21;
+    let delta = |p: Point| (p.x as i128 - seed.x as i128, p.y as i128 - seed.y as i128);
+    let (ax, ay) = delta(a);
+    let (cx, cy) = delta(c);
+    let area = (ax * -cy + ay * cx).unsigned_abs();
+    let largest_module = img.width().saturating_mul(img.height()) / (MIN_GRID_SIZE * MIN_GRID_SIZE);
+    usize::try_from(area)
+        .unwrap_or(usize::MAX)
+        .min(largest_module.max(1))
 }
 
 struct LeftMostFinder {
@@ -476,4 +519,82 @@ where
     fitness_cell(img, perspective, x + 3, y + 3) + fitness_ring(img, perspective, x + 3, y + 3, 1)
         - fitness_ring(img, perspective, x + 3, y + 3, 2)
         + fitness_ring(img, perspective, x + 3, y + 3, 3)
+}
+
+/// OTPKeep patch: regression tests for the degenerate-geometry fixes. Run with
+/// `cargo test --manifest-path vendor/rqrr/Cargo.toml` from a copy outside the workspace.
+#[cfg(test)]
+mod otpkeep_tests {
+    use super::*;
+
+    fn stripes(w: usize, h: usize) -> PreparedImage<crate::prepare::BasicImageBuffer> {
+        PreparedImage::prepare_from_greyscale(w, h, |x, _| if x % 2 == 0 { 0 } else { 255 })
+    }
+
+    #[test]
+    fn a_timing_scan_between_far_away_points_stays_inside_the_image() {
+        let img = stripes(40, 30);
+        let far = Point {
+            x: i32::MIN,
+            y: i32::MIN,
+        };
+        let other = Point {
+            x: i32::MAX,
+            y: i32::MAX,
+        };
+
+        // Would overflow and run for billions of steps without the clamp.
+        let count = timing_scan(&img, &far, &other);
+
+        assert!(count < 40 + 30);
+    }
+
+    #[test]
+    fn the_alignment_estimate_is_capped_by_the_image() {
+        let img = stripes(441, 1);
+        let seed = Point { x: 0, y: 0 };
+        let a = Point {
+            x: i32::MAX,
+            y: i32::MIN,
+        };
+        let c = Point {
+            x: i32::MIN,
+            y: i32::MAX,
+        };
+
+        assert_eq!(alignment_size_estimate(&img, seed, a, c), 1);
+        let near = alignment_size_estimate(&img, seed, Point { x: 1, y: 0 }, Point { x: 0, y: 1 });
+        assert_eq!(near, 1);
+    }
+
+    #[test]
+    fn the_alignment_search_from_far_outside_the_image_ends() {
+        let mut img = stripes(64, 64);
+        let cap = CapStone {
+            corners: [
+                Point { x: 0, y: 0 },
+                Point { x: 7, y: 0 },
+                Point { x: 7, y: 7 },
+                Point { x: 0, y: 7 },
+            ],
+            center: Point { x: 3, y: 3 },
+            c: geometry::Perspective::create(
+                &[
+                    Point { x: 0, y: 0 },
+                    Point { x: 7, y: 0 },
+                    Point { x: 7, y: 7 },
+                    Point { x: 0, y: 7 },
+                ],
+                7.0,
+                7.0,
+            )
+            .unwrap(),
+        };
+        let seed = Point {
+            x: i32::MAX - 1,
+            y: i32::MIN + 1,
+        };
+
+        assert_eq!(find_alignment_pattern(&mut img, seed, &cap, &cap), None);
+    }
 }

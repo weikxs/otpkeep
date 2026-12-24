@@ -101,7 +101,8 @@ jobs:
   fuzz:
     name: fuzz (10 minutes per target)
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    # 13 targets of 10 minutes each, plus building them.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
       - name: Find fuzz targets
@@ -121,9 +122,17 @@ jobs:
           tool: cargo-fuzz
       - name: Fuzz
         if: steps.targets.outputs.list != ''
+        # Each target starts from its seed inputs in fuzz/seeds/<target> when there are any. An input that takes
+        # more than 10 seconds counts as a hang; inputs up to 1 MiB let pictures and files grow.
         run: |
           for target in ${{ steps.targets.outputs.list }}; do
-            cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=600
+            corpus="$PWD/fuzz/corpus/$target"
+            mkdir -p "$corpus"
+            seeds=""
+            if [ -d "fuzz/seeds/$target" ]; then seeds="$PWD/fuzz/seeds/$target"; fi
+            # shellcheck disable=SC2086 # $seeds is empty or one path; runner paths have no spaces
+            cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$target" "$corpus" $seeds -- \
+              -max_total_time=600 -timeout=10 -max_len=1048576
           done
       - name: No targets yet
         if: steps.targets.outputs.list == ''

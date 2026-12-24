@@ -1,14 +1,16 @@
 //! Reading `otpauth://TYPE/LABEL?PARAMS` links as people paste them.
 
+use std::collections::HashSet;
+
 use keep_passcode::base32::{self, Base32Fault};
 use keep_passcode::{
     CodeKind, CodeSpec, DEFAULT_DIGITS, DEFAULT_PERIOD_S, Digest, MAX_DIGITS, MAX_PERIOD_S,
-    MIN_DIGITS, MIN_PERIOD_S, STEAM_DIGITS, SecretKey,
+    MAX_SECRET_BYTES, MIN_DIGITS, MIN_PERIOD_S, STEAM_DIGITS, SecretKey,
 };
 use percent_encoding::percent_decode_str;
 use zeroize::Zeroizing;
 
-use crate::clean::{fold_width, locate, without_invisible};
+use crate::clean::{find_ignoring_ascii_case, fold_width, locate, without_invisible};
 use crate::{KeyUri, KeyUriFault, KeyUriNote};
 
 const SCHEME: &str = "otpauth";
@@ -16,6 +18,10 @@ const SCHEME: &str = "otpauth";
 const STEAM: &str = "steam";
 const FULL_WIDTH_COLON: char = '\u{ff1a}';
 const ENCODED_COLON: &str = "%3a";
+/// The longest text read as one link. Real links are a few hundred bytes; a QR code holds at most about 3 KiB.
+pub const MAX_LINK_BYTES: usize = 8 * 1024;
+/// The most query parameters one link may have. Real links have up to about eight.
+pub const MAX_LINK_PARAMS: usize = 32;
 
 /// A parsed link plus the things worth telling the user about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,12 +40,16 @@ pub struct ParsedKeyUri {
 ///
 /// # Errors
 ///
-/// Returns the [`KeyUriFault`] that makes the link unusable.
+/// Returns the [`KeyUriFault`] that makes the link unusable; a text longer than [`MAX_LINK_BYTES`] or with more
+/// than [`MAX_LINK_PARAMS`] parameters is [`KeyUriFault::ParamOutOfRange`] for `link` or `parameters`.
 pub fn parse_key_uri(text: &str) -> Result<ParsedKeyUri, KeyUriFault> {
+    if text.len() > MAX_LINK_BYTES {
+        return Err(out_of_range("link", &format!("{} bytes", text.len())));
+    }
     let visible = without_invisible(text);
     let (kind_text, label, query) = split_link(locate(&visible)?)?;
     let mut notes = Vec::new();
-    let params = Params::read(query, &mut notes);
+    let params = Params::read(query, &mut notes)?;
     let (label_issuer, account) = split_label(label);
     let issuer = choose_issuer(params.get("issuer"), label_issuer, &mut notes);
 
@@ -92,7 +102,7 @@ fn split_label(raw: &str) -> (String, String) {
         .split_once(':')
         .or_else(|| raw.split_once(FULL_WIDTH_COLON))
         .or_else(|| {
-            let at = raw.to_ascii_lowercase().find(ENCODED_COLON)?;
+            let at = find_ignoring_ascii_case(raw, ENCODED_COLON)?;
             Some((&raw[..at], &raw[at + ENCODED_COLON.len()..]))
         });
     match split {
@@ -119,8 +129,9 @@ fn choose_issuer(param: Option<&str>, in_label: String, notes: &mut Vec<KeyUriNo
 ///
 /// # Errors
 ///
-/// Returns [`KeyUriFault::SecretMissing`] for an empty text and [`KeyUriFault::SecretInvalid`] with the
-/// position of the first character that is not Base32.
+/// Returns [`KeyUriFault::SecretMissing`] for an empty text, [`KeyUriFault::SecretInvalid`] with the
+/// position of the first character that is not Base32, and [`KeyUriFault::ParamOutOfRange`] for `secret` when
+/// it is longer than [`MAX_SECRET_BYTES`].
 pub fn parse_secret(text: &str) -> Result<SecretKey, KeyUriFault> {
     read_secret(Some(&without_invisible(text)))
 }
@@ -132,7 +143,15 @@ fn read_secret(value: Option<&str>) -> Result<SecretKey, KeyUriFault> {
         Base32Fault::InvalidChar { at, found } => KeyUriFault::SecretInvalid { at, found },
         Base32Fault::MisplacedPadding { at } => KeyUriFault::SecretInvalid { at, found: '=' },
     })?;
-    SecretKey::from_bytes(bytes.to_vec()).map_err(|_| KeyUriFault::SecretMissing)
+    if bytes.len() > MAX_SECRET_BYTES {
+        return Err(secret_too_long(bytes.len()));
+    }
+    SecretKey::from_untrusted_bytes(bytes.to_vec()).map_err(|_| KeyUriFault::SecretMissing)
+}
+
+/// Names only the length, never the secret.
+fn secret_too_long(len: usize) -> KeyUriFault {
+    out_of_range("secret", &format!("{len} bytes"))
 }
 
 /// How codes are computed, and the HOTP counter (0 for TOTP).
@@ -261,21 +280,27 @@ fn decode_path(raw: &str) -> String {
 struct Params(Vec<(String, Zeroizing<String>)>);
 
 impl Params {
-    fn read(query: &str, notes: &mut Vec<KeyUriNote>) -> Self {
-        let mut pairs: Vec<(String, Zeroizing<String>)> = Vec::new();
+    /// Reads at most [`MAX_LINK_PARAMS`] parameters, each name checked once against those already seen.
+    fn read(query: &str, notes: &mut Vec<KeyUriNote>) -> Result<Self, KeyUriFault> {
+        let count = query.split('&').filter(|pair| !pair.is_empty()).count();
+        if count > MAX_LINK_PARAMS {
+            return Err(out_of_range("parameters", &count.to_string()));
+        }
+        let mut pairs: Vec<(String, Zeroizing<String>)> = Vec::with_capacity(count);
+        let mut seen: HashSet<String> = HashSet::with_capacity(count);
+        let mut repeated: HashSet<String> = HashSet::new();
         for pair in query.split('&').filter(|pair| !pair.is_empty()) {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             let name = decode_query(name).to_lowercase();
-            if pairs.iter().any(|(seen, _)| *seen == name) {
-                let note = KeyUriNote::DuplicateParam { name };
-                if !notes.contains(&note) {
-                    notes.push(note);
+            if !seen.insert(name.clone()) {
+                if repeated.insert(name.clone()) {
+                    notes.push(KeyUriNote::DuplicateParam { name });
                 }
                 continue;
             }
             pairs.push((name, decode_query(value)));
         }
-        Self(pairs)
+        Ok(Self(pairs))
     }
 
     fn get(&self, name: &str) -> Option<&str> {
@@ -293,6 +318,8 @@ fn decode_query(raw: &str) -> Zeroizing<String> {
 
 #[cfg(test)]
 mod lenient_tests;
+#[cfg(test)]
+mod limit_tests;
 #[cfg(test)]
 mod steam_tests;
 #[cfg(test)]

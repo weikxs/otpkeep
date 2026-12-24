@@ -1,7 +1,8 @@
 //! QR codes: reading them from images and drawing them as SVG (design/05-transfer.md §8).
 //!
-//! Images are decoded in memory only. Their size is checked from the header before any pixels are decoded, so a
-//! small file that claims huge dimensions cannot exhaust memory.
+//! Images are decoded in memory only. Their size, and the memory their pixels need, is checked from the header
+//! before any pixels are decoded, so a small file that claims huge dimensions cannot exhaust memory. The decoded
+//! pixels show the code, so they are wiped after the search.
 //!
 //! A large picture is first searched at a reduced size: a code in a photo still has several pixels per module
 //! there, and the detector's work grows with the number of pixels. When that finds nothing, or finds a code it
@@ -9,13 +10,16 @@
 
 use std::io::Cursor;
 
+use image::{DynamicImage, GrayImage, ImageDecoder, ImageError, ImageReader, Limits};
 use qrcode::{EcLevel, QrCode};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Widest or tallest image that is decoded.
-pub const MAX_IMAGE_SIDE: u32 = 10_000;
-/// Most pixels an image may have.
-const MAX_IMAGE_PIXELS: u64 = 40_000_000;
+const MAX_IMAGE_SIDE: u32 = 10_000;
+/// Most pixels an image may have: a 16-megapixel photo.
+const MAX_IMAGE_PIXELS: u64 = 16_000_000;
+/// Most bytes the decoded pixels may take: the largest image as 8-bit RGBA. Wider samples are refused.
+const MAX_DECODED_BYTES: u64 = MAX_IMAGE_PIXELS * 4;
 /// Longest side of the reduced copy a large picture is searched in first.
 const SCAN_SIDE: u32 = 1600;
 /// Smallest side of a drawn code, in SVG units.
@@ -50,30 +54,86 @@ pub enum QrError {
 ///
 /// Returns [`QrError::NotAnImage`] or [`QrError::TooLarge`].
 pub fn decode_qr_image(bytes: &[u8]) -> Result<Vec<Zeroizing<String>>, QrError> {
-    let reader = image::ImageReader::new(Cursor::new(bytes))
+    let luma = decode_luma(bytes)?;
+    let found = scan_picture(&luma);
+    luma.into_raw().zeroize();
+    Ok(found)
+}
+
+/// The image in grey, after checking from its header that it is small enough to decode. Every intermediate
+/// copy of the pixels is wiped.
+fn decode_luma(bytes: &[u8]) -> Result<GrayImage, QrError> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| QrError::NotAnImage)?;
     if reader.format().is_none() {
         return Err(QrError::NotAnImage);
     }
-    let (width, height) = reader.into_dimensions().map_err(|_| QrError::NotAnImage)?;
-    if width > MAX_IMAGE_SIDE
-        || height > MAX_IMAGE_SIDE
-        || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS
-    {
+    reader.limits(decode_limits());
+    let decoder = reader.into_decoder().map_err(image_error)?;
+    let (width, height) = decoder.dimensions();
+    if !fits(width, height, decoder.total_bytes()) {
         return Err(QrError::TooLarge);
     }
-    let luma = image::load_from_memory(bytes)
-        .map_err(|_| QrError::NotAnImage)?
-        .to_luma8();
+    let image = DynamicImage::from_decoder(decoder).map_err(image_error)?;
+    let luma = image.to_luma8();
+    wipe(image);
+    Ok(luma)
+}
+
+/// The decoder's own limits, a second line of defence behind [`fits`].
+fn decode_limits() -> Limits {
+    let mut limits = Limits::no_limits();
+    limits.max_image_width = Some(MAX_IMAGE_SIDE);
+    limits.max_image_height = Some(MAX_IMAGE_SIDE);
+    limits.max_alloc = Some(MAX_DECODED_BYTES);
+    limits
+}
+
+/// Whether an image of this size, whose pixels take `decoded_bytes`, may be decoded.
+fn fits(width: u32, height: u32, decoded_bytes: u64) -> bool {
+    width <= MAX_IMAGE_SIDE
+        && height <= MAX_IMAGE_SIDE
+        && u64::from(width) * u64::from(height) <= MAX_IMAGE_PIXELS
+        && decoded_bytes <= MAX_DECODED_BYTES
+}
+
+fn image_error(error: ImageError) -> QrError {
+    match error {
+        ImageError::Limits(_) => QrError::TooLarge,
+        _ => QrError::NotAnImage,
+    }
+}
+
+/// Wipes decoded pixels, whatever their sample type.
+fn wipe(image: DynamicImage) {
+    match image {
+        DynamicImage::ImageLuma8(pixels) => pixels.into_raw().zeroize(),
+        DynamicImage::ImageLumaA8(pixels) => pixels.into_raw().zeroize(),
+        DynamicImage::ImageRgb8(pixels) => pixels.into_raw().zeroize(),
+        DynamicImage::ImageRgba8(pixels) => pixels.into_raw().zeroize(),
+        DynamicImage::ImageLuma16(pixels) => pixels.into_raw().zeroize(),
+        DynamicImage::ImageLumaA16(pixels) => pixels.into_raw().zeroize(),
+        DynamicImage::ImageRgb16(pixels) => pixels.into_raw().zeroize(),
+        DynamicImage::ImageRgba16(pixels) => pixels.into_raw().zeroize(),
+        DynamicImage::ImageRgb32F(pixels) => pixels.into_raw().zeroize(),
+        DynamicImage::ImageRgba32F(pixels) => pixels.into_raw().zeroize(),
+        _ => {}
+    }
+}
+
+/// Every code in a grey picture: a large one is searched at a reduced size first.
+fn scan_picture(luma: &GrayImage) -> Vec<Zeroizing<String>> {
+    let (width, height) = luma.dimensions();
     if let Some((small_width, small_height)) = scan_size(width, height) {
-        let small = image::imageops::thumbnail(&luma, small_width, small_height);
+        let small = image::imageops::thumbnail(luma, small_width, small_height);
         let (found, unreadable) = scan(small_width, small_height, small.as_raw());
+        small.into_raw().zeroize();
         if !found.is_empty() && unreadable == 0 {
-            return Ok(found);
+            return found;
         }
     }
-    Ok(decode_qr_luma(width, height, luma.as_raw()))
+    decode_qr_luma(width, height, luma.as_raw())
 }
 
 /// The size of the reduced copy to search first, or `None` when the picture is small enough already.

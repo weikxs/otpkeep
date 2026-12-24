@@ -196,18 +196,13 @@ fn highlights_the_matched_characters() {
 }
 
 #[test]
-fn a_note_hit_shows_a_snippet_around_it() {
+fn a_note_hit_reports_where_in_the_note_it_matched() {
     let note = format!("{} 恢复码在抽屉里 {}", "前".repeat(40), "后".repeat(40));
     let entries = [entry(1, "A", "", "", &note, &[])];
 
-    let snippet = find(&entries, "抽屉")[0].note_snippet.clone().unwrap();
+    let hits = find(&entries, "抽屉");
 
-    assert!(snippet.contains("抽屉"), "{snippet}");
-    assert!(
-        snippet.starts_with('…') && snippet.ends_with('…'),
-        "{snippet}"
-    );
-    assert!(snippet.chars().count() <= 50, "{snippet}");
+    assert_eq!(ranges(&hits[0], FieldKind::Note), [45..47]);
 }
 
 #[test]

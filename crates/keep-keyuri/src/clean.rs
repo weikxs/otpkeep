@@ -52,9 +52,8 @@ pub(crate) fn without_invisible(text: &str) -> Zeroizing<String> {
 ///
 /// Returns the [`KeyUriFault`] that names what the text is instead: another app's code or a bare secret.
 pub(crate) fn locate(text: &str) -> Result<&str, KeyUriFault> {
-    let lower = text.to_ascii_lowercase();
-    let Some(start) = lower.find(LINK_START) else {
-        classify(text.trim(), &lower)?;
+    let Some(start) = find_ignoring_ascii_case(text, LINK_START) else {
+        classify(text.trim())?;
         return Ok(text.trim());
     };
     let line = &text[start..];
@@ -73,9 +72,21 @@ pub(crate) fn locate(text: &str) -> Result<&str, KeyUriFault> {
         .unwrap_or(line))
 }
 
+/// Where `needle` (ASCII) first appears in `text`, ignoring ASCII case. The text may hold a secret, so it is
+/// searched in place rather than through a lower-case copy that would stay behind in memory.
+pub(crate) fn find_ignoring_ascii_case(text: &str, needle: &str) -> Option<usize> {
+    let (haystack, needle) = (text.as_bytes(), needle.as_bytes());
+    let last = haystack.len().checked_sub(needle.len())?;
+    // A match starts with an ASCII byte, so the position is always a character boundary of `text`.
+    (0..=last).find(|&at| haystack[at..at + needle.len()].eq_ignore_ascii_case(needle))
+}
+
 /// Names text that is not an `otpauth://` link but something recognisable; `Ok` when it is not.
-fn classify(trimmed: &str, lower: &str) -> Result<(), KeyUriFault> {
-    if let Some((_, fault)) = FOREIGN.iter().find(|(scheme, _)| lower.contains(scheme)) {
+fn classify(trimmed: &str) -> Result<(), KeyUriFault> {
+    let foreign = FOREIGN
+        .iter()
+        .find(|(scheme, _)| find_ignoring_ascii_case(trimmed, scheme).is_some());
+    if let Some((_, fault)) = foreign {
         return Err(fault.clone());
     }
     if !trimmed.contains("://") && looks_like_secret(trimmed) {
