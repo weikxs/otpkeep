@@ -393,7 +393,6 @@ async fn a_connection_cut_at_any_point_never_leaves_the_joiner_ahead() {
 }
 
 #[tokio::test]
-<<<<<<< HEAD
 async fn the_other_device_holds_a_tombstone_only_once_it_has_sent_it_back() {
     let events = founded(1, &[2]);
     let (a, b) = (member_doc(1, &events), member_doc(2, &events));
@@ -429,7 +428,9 @@ async fn the_other_device_holds_a_tombstone_only_once_it_has_sent_it_back() {
             .tombstones
             .is_empty()
     );
-=======
+}
+
+#[tokio::test]
 async fn a_group_made_by_an_earlier_version_stops_the_session_and_asks_for_a_new_pairing() {
     let a = legacy_doc(1, &legacy_events());
     let b = legacy_doc(2, &legacy_events());
@@ -459,5 +460,4 @@ async fn devices_holding_one_group_under_unrelated_roots_stop() {
             "{side:?}"
         );
     }
->>>>>>> 9620b49 (fix(sync): causal, fail-closed membership; old groups must re-pair)
 }

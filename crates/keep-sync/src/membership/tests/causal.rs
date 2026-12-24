@@ -731,13 +731,16 @@ fn a_removal_always_names_its_target_however_many_heads_hide_it() {
 }
 
 #[test]
-fn over_the_limit_every_removal_is_kept_and_the_group_is_marked() {
+fn over_the_limit_what_keeps_devices_out_is_kept_and_the_group_is_marked() {
     let (origin, [j2, j3, j4]) = four();
     let out_4 = remove(&device(3), &device(4), 5, &[&j4]);
-    let mut events = with(&origin, &[j2, j3, j4], &[&out_4]);
+    // Device 2 forks: two events that do not see each other.
+    let left = join(&device(2), &device(5), 5, &[&j4]);
+    let right = join(&device(2), &device(6), 5, &[&j4]);
+    let mut events = with(&origin, &[j2, j3, j4], &[&out_4, &left, &right]);
     let mut last = out_4.clone();
     for n in 0..10 {
-        let next = remove(&device(2), &device(4), 6 + n, &[&last]);
+        let next = remove(&device(3), &device(4), 6 + n, &[&last]);
         events.push(next.clone());
         last = next;
     }
@@ -745,11 +748,13 @@ fn over_the_limit_every_removal_is_kept_and_the_group_is_marked() {
     let (kept, overflow) = canonical_events_within(&GROUP, id(&origin), &events, 6);
 
     assert!(overflow);
-    let removals = kept
-        .iter()
-        .filter(|e| matches!(e.kind, MemberKind::Remove { .. }))
-        .count();
-    assert_eq!(removals, 11, "every removal, with its ancestry");
+    assert!(kept.contains(&out_4));
+    let state = membership(&group(&origin, kept));
+    assert!(state.is_removed(device(4).device_id()), "the removal stays");
+    assert!(
+        state.is_removed(device(2).device_id()),
+        "the fork stays visible"
+    );
     let (_, over_at_64) = canonical_events_within(&GROUP, id(&origin), &events, 64);
     assert!(!over_at_64);
 }
@@ -811,4 +816,31 @@ fn keeping_the_kept_events_again_keeps_all_of_them() {
 
     assert_eq!(merged(&origin, &once), once);
     assert_eq!(received(&origin, &once), received(&origin, &events));
+}
+
+#[test]
+fn a_flood_of_puppets_a_removed_device_admits_and_removes_costs_nothing() {
+    let (origin, [j2, j3, j4]) = four();
+    let removal = remove(&device(2), &device(3), 5, &[&j4]);
+    let mut events = with(&origin, &[j2, j3, j4.clone()], &[&removal]);
+    // Device 3, removed (but its peer does not know), admits puppets that remove themselves and each other.
+    let mut previous: Option<MemberEvent> = None;
+    for n in 0..120u8 {
+        let puppet = device(100 + n);
+        let j_puppet = join(&device(3), &puppet, 6 + u64::from(n), &[&j4]);
+        events.push(remove(&puppet, &puppet, 7, &[&j_puppet]));
+        if let Some(earlier) = &previous {
+            events.push(remove(&puppet, &device(99 + n), 8, &[&j_puppet, earlier]));
+        }
+        previous = Some(j_puppet.clone());
+        events.push(j_puppet);
+    }
+
+    let kept = merged(&origin, &events);
+
+    assert!(kept.contains(&removal));
+    assert!(kept.len() < 12, "{} kept", kept.len());
+    let state = received(&origin, &events);
+    assert!(state.is_removed(device(3).device_id()));
+    assert_eq!(members(&state), ids(&[&device(1), &device(2), &device(4)]));
 }

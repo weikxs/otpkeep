@@ -400,10 +400,11 @@ impl<'a> Graph<'a> {
     /// `limit` events besides names.
     ///
     /// Kept, with all their ancestors: the root; every event of a current member; the counting joins on each
-    /// member's admission chain; the first removal of each removed device; each member's latest name; for
-    /// each forked device the lowest-id pair of its events that do not see each other; and, for every kept
-    /// join that does not count, the lowest-id removal or fork that stops it. Dropping the rest changes no
-    /// result, and keeping the kept set again keeps all of it. Over the limit, every kept removal with its
+    /// member's admission chain; the first removal of each removed device that ever had a counting join; each
+    /// member's latest name; for each forked device the lowest-id pair of its events that do not see each
+    /// other; and, for every kept join that does not count, the lowest-id removal or fork that stops it.
+    /// Dropping the rest changes no member (only removals of devices that were never members can go), and
+    /// keeping the kept set again keeps all of it. Over the limit, every kept removal with its
     /// ancestry is still kept and the rest follows in canonical order while it fits.
     pub(crate) fn kept(&self, limit: usize) -> (Vec<&'a MemberEvent>, bool) {
         let len = self.events.len();
@@ -436,14 +437,26 @@ impl<'a> Graph<'a> {
                 next = self.counting_join(self.events[j].author, Scope::Everything, memo);
             }
         }
-        for removals in self.removes.values() {
-            if let Some(&first) = removals.first() {
+        // A removal matters only for a device that has a counting join: one without can never become a
+        // member, since joins only stop counting as events arrive.
+        let mut pinned = Bits::new(len);
+        for (target, removals) in &self.removes {
+            let ever_admitted = self
+                .joins
+                .get(target)
+                .into_iter()
+                .flatten()
+                .any(|&j| self.counts(j, Scope::Everything, memo));
+            if let (true, Some(&first)) = (ever_admitted, removals.first()) {
                 add(&mut keep, first);
+                add(&mut pinned, first);
             }
         }
         for (a, b) in self.fork_witnesses(memo) {
             add(&mut keep, a);
             add(&mut keep, b);
+            add(&mut pinned, a);
+            add(&mut pinned, b);
         }
         loop {
             let mut grew = false;
@@ -453,6 +466,7 @@ impl<'a> Graph<'a> {
                 }
                 if let Some(stop) = self.stopper(j, &keep, memo) {
                     add(&mut keep, stop);
+                    add(&mut pinned, stop);
                     grew = true;
                 }
             }
@@ -460,7 +474,7 @@ impl<'a> Graph<'a> {
                 break;
             }
         }
-        self.within_limit(&keep, limit)
+        self.within_limit(&keep, &pinned, limit)
     }
 
     /// For a join that does not count, the lowest-id removal or fork of its author that stops it, when none
@@ -485,7 +499,14 @@ impl<'a> Graph<'a> {
         stoppers.into_iter().min_by_key(|&r| self.ids[r])
     }
 
-    fn within_limit(&self, keep: &Bits, limit: usize) -> (Vec<&'a MemberEvent>, bool) {
+    /// The kept events, or over `limit` the `pinned` ones (removals, fork evidence and stoppers, with their
+    /// ancestry: what keeps devices out) and then the rest in canonical order while it fits.
+    fn within_limit(
+        &self,
+        keep: &Bits,
+        pinned: &Bits,
+        limit: usize,
+    ) -> (Vec<&'a MemberEvent>, bool) {
         let len = self.events.len();
         let is_name = |i: usize| matches!(self.events[i].kind, MemberKind::Rename { .. });
         let without_names = (0..len).filter(|&i| keep.has(i) && !is_name(i)).count();
@@ -496,15 +517,9 @@ impl<'a> Graph<'a> {
                 .collect();
             return (kept, false);
         }
-        let mut chosen = Bits::new(len);
+        let mut chosen = pinned.clone();
         if len > 0 {
             chosen.set(0);
-        }
-        for i in 0..len {
-            if keep.has(i) && matches!(self.events[i].kind, MemberKind::Remove { .. }) {
-                chosen.set(i);
-                chosen.union(&self.past[i]);
-            }
         }
         let mut count = (0..len).filter(|&i| chosen.has(i)).count();
         for i in 0..len {

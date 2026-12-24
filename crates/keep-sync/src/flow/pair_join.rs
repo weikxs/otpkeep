@@ -18,7 +18,7 @@ use crate::channel::noise::{Channel, ChannelError, Purpose, connect_noise};
 use crate::group::join_group;
 use crate::identity::{NewDevice, full_fingerprint, short_fingerprint, verify_dx_cert};
 use crate::lan::window::Timers;
-use crate::membership::{bound_group_id, event_id, is_root, membership, merge_events};
+use crate::membership::{bound_group_id, event_id, is_root, membership, merge_member_events};
 use crate::session::data::Data;
 use crate::session::exchange::{Exchanged, SessionError, exchange_as_joiner, receive_group};
 use crate::transport::{BoxLink, Route};
@@ -189,7 +189,8 @@ pub async fn join_pair<D: Future<Output = Option<JoinMode>>>(
 
 /// The group the opener sent, keeping only the events that check out: valid signatures and certificates, and
 /// parents that lead back to the group's root. `None` for a group without a root (the old format, which an
-/// opener of this version never sends) or whose id is not bound to the founder that roots it.
+/// opener of this version never sends), whose id is not bound to the founder that roots it, or that needs a
+/// new pairing.
 pub(super) fn verified_group(group: SyncGroup) -> Option<SyncGroup> {
     let anchor = group.anchor?;
     let root = group
@@ -199,7 +200,14 @@ pub(super) fn verified_group(group: SyncGroup) -> Option<SyncGroup> {
     if bound_group_id(root.author, &group.tag_key) != group.group_id {
         return None;
     }
-    let events = merge_events(&group.group_id, Some(anchor), &[], &group.events);
+    if group.needs_repair {
+        return None;
+    }
+    let merged = merge_member_events(&group.group_id, Some(anchor), &[], &group.events);
+    if merged.overflow {
+        return None;
+    }
+    let events = merged.events;
     if events.len() != group.events.len() {
         tracing::warn!("the opener sent membership events that do not check out");
     }

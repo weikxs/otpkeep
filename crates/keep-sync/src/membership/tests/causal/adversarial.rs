@@ -287,19 +287,18 @@ fn random_adversarial_graphs_follow_the_rules_in_any_order() {
         for removed in &state.removed {
             assert!(!state.is_member(*removed), "seed {seed}");
         }
-        // Pruning changes nothing, and keeping the kept events again keeps all of them.
-        assert_eq!(
-            state,
-            membership(&group(&origin, valid.clone())),
-            "seed {seed}"
-        );
+        // Pruning changes no member (only removals of devices that were never members may go), and keeping
+        // the kept events again keeps all of them.
+        let unpruned = membership(&group(&origin, valid.clone()));
+        assert_eq!(state.members, unpruned.members, "seed {seed}");
+        assert!(state.removed.is_subset(&unpruned.removed), "seed {seed}");
         assert_eq!(canonical_events(&GROUP, anchor, &kept), kept, "seed {seed}");
 
         // I3: removals only grow as events arrive (every prefix of the canonical order is a causal past).
         for cut in 1..valid.len() {
             let earlier = membership(&group(&origin, valid[..cut].to_vec()));
             assert!(
-                earlier.removed.is_subset(&state.removed),
+                earlier.removed.is_subset(&unpruned.removed),
                 "seed {seed} cut {cut}"
             );
         }

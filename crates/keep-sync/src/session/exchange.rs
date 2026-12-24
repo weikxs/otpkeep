@@ -93,8 +93,12 @@ pub async fn exchange_as_opener<S: AsyncRead + AsyncWrite + Unpin>(
     precheck(channel, ours, peer).await?;
     let their_group = expect_group(channel, ours, now_ms).await?;
     send_group(channel, ours).await?;
-    check_members(ours, &their_group, &participants)?;
-    let their_summary = expect_summary(channel).await?;
+    if let Err(error) = check_members(ours, &their_group, &participants) {
+        return Err(tell(channel, error).await);
+    }
+    let their_summary = expect_summary(channel)
+        .await
+        .map_err(|error| keep_on_stop(error, ours, &their_group))?;
     send(channel, Data::Summary(summary(ours))).await?;
     let (entries, tombstones) = receive_entries(channel).await?;
     let received = partial(entries, tombstones, Some(their_group), ours.clock);
@@ -145,9 +149,13 @@ pub async fn exchange_as_joiner<S: AsyncRead + AsyncWrite + Unpin>(
     precheck(channel, ours, peer).await?;
     send_group(channel, ours).await?;
     let their_group = expect_group(channel, ours, now_ms).await?;
-    check_members(ours, &their_group, &participants)?;
+    if let Err(error) = check_members(ours, &their_group, &participants) {
+        return Err(tell(channel, error).await);
+    }
     send(channel, Data::Summary(summary(ours))).await?;
-    let their_summary = expect_summary(channel).await?;
+    let their_summary = expect_summary(channel)
+        .await
+        .map_err(|error| keep_on_stop(error, ours, &their_group))?;
     send_entries(
         channel,
         missing_for(ours, &their_summary),
@@ -301,8 +309,8 @@ fn check_members(
     }
     let merged = merge_member_events(&group.group_id, group.anchor, &group.events, &theirs.events);
     // A group that needs a new pairing still passes its membership events on (its removals above all), then
-    // stops.
-    let overflow = merged.overflow || group.needs_repair || theirs.needs_repair;
+    // stops. Only this side's own mark or the merge's own overflow counts: the other side's mark is its claim.
+    let overflow = merged.overflow || group.needs_repair;
     let members = membership(&SyncGroup {
         events: merged.events,
         ..group.clone()
@@ -499,6 +507,32 @@ async fn receive<S: AsyncRead + AsyncWrite + Unpin>(
 
 async fn protocol<S: AsyncRead + AsyncWrite + Unpin>(channel: &mut Channel<S>) -> SessionError {
     stop(channel, ErrorCode::Protocol).await
+}
+
+/// Tells the peer why this side stops over membership, so it can keep the membership events too.
+async fn tell<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    error: SessionError,
+) -> SessionError {
+    if let SessionError::Removed { code, .. } = &error {
+        let _ = channel.send(&Message::Error(*code).encode()).await;
+    }
+    error
+}
+
+/// The peer stopped over membership right after the membership events were exchanged: keep them too.
+fn keep_on_stop(error: SessionError, ours: &VaultDoc, theirs: &SyncGroup) -> SessionError {
+    match error {
+        SessionError::Stopped(code @ (ErrorCode::RepairNeeded | ErrorCode::Removed)) => {
+            let their_doc = partial(Vec::new(), Vec::new(), Some(theirs.clone()), ours.clock);
+            let (keep, _) = share_membership(ours, &their_doc);
+            SessionError::Removed {
+                keep: Box::new(keep),
+                code,
+            }
+        }
+        other => other,
+    }
 }
 
 /// Tells the peer why this side stops.

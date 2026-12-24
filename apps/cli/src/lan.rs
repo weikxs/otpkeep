@@ -172,8 +172,9 @@ pub(crate) fn stopped(code: keep_sync::channel::message::ErrorCode) -> CliError 
         E::ReadOnly => "the data is read-only",
         E::Protocol => "the other device sent something unexpected",
         E::RepairNeeded => {
-            "the sync group was made by an older version of OTPKeep; leave it ('otpkeep group leave') \
-             on the devices and pair them again"
+            "the sync group needs a new pairing: it was made by an older version of OTPKeep, or it could \
+             not keep all its membership events; leave it ('otpkeep group leave') on the devices and pair \
+             them again"
         }
     };
     not_synced(code.as_str(), message)

@@ -142,6 +142,10 @@ pub async fn remove_device(
     if !confirm(&app, &REMOVE_DEVICE) {
         return Err(CommandError::code("CANCELLED"));
     }
+    // A session may have started while the dialog was open.
+    if syncer.is_busy() {
+        return Err(CommandError::code("SESSION_RUNNING"));
+    }
     vault.get().remove_device(&fingerprint)?;
     let _ = app.emit("vault-changed", ());
     Ok(())
@@ -149,9 +153,20 @@ pub async fn remove_device(
 
 /// Leaves the sync group, after the person confirms natively.
 #[tauri::command]
-pub async fn leave_group(vault: State<'_, AppCore>, app: AppHandle) -> Result<()> {
+pub async fn leave_group(
+    vault: State<'_, AppCore>,
+    syncer: State<'_, Syncer>,
+    app: AppHandle,
+) -> Result<()> {
+    // A session's result would put the group back when it is saved.
+    if syncer.is_busy() {
+        return Err(CommandError::code("SESSION_RUNNING"));
+    }
     if !confirm(&app, &LEAVE_GROUP) {
         return Err(CommandError::code("CANCELLED"));
+    }
+    if syncer.is_busy() {
+        return Err(CommandError::code("SESSION_RUNNING"));
     }
     vault.get().leave_group()?;
     let _ = app.emit("vault-changed", ());
