@@ -19,6 +19,8 @@ mod icon;
 #[cfg(desktop)]
 mod import_commands;
 #[cfg(desktop)]
+mod instance;
+#[cfg(desktop)]
 mod key_commands;
 #[cfg(target_os = "macos")]
 pub mod large_frees;
@@ -67,7 +69,17 @@ mod unlock;
 ///
 /// Returns the [`tauri::Error`] reported when the app cannot start.
 pub fn try_run() -> Result<(), tauri::Error> {
-    let app = builder().build(tauri::generate_context!())?;
+    #[cfg(desktop)]
+    let builder = {
+        let Some(instance) = instance::claim(keep_platform::data_dir().as_deref()) else {
+            // Another OTPKeep of this user runs and was asked to show its main window.
+            return Ok(());
+        };
+        builder(instance)
+    };
+    #[cfg(mobile)]
+    let builder = builder();
+    let app = builder.build(tauri::generate_context!())?;
     app.run(on_event);
     Ok(())
 }
@@ -92,6 +104,7 @@ fn on_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
             native_unlock::stop(app);
             #[cfg(unix)]
             script_socket::stop(app);
+            instance::release(keep_platform::data_dir().as_deref());
         }
         _ => {}
     }
@@ -111,7 +124,7 @@ const fn quits(code: Option<i32>) -> bool {
 fn on_event(_app: &tauri::AppHandle, _event: tauri::RunEvent) {}
 
 #[cfg(desktop)]
-fn builder() -> tauri::Builder<tauri::Wry> {
+fn builder(instance: instance::Instance) -> tauri::Builder<tauri::Wry> {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -204,6 +217,7 @@ fn builder() -> tauri::Builder<tauri::Wry> {
         ])
         .setup(move |app| {
             log.attach_to(app.handle());
+            instance.serve(app.handle());
             start_desktop(app.handle(), session_core, dir.as_deref())?;
             Ok(())
         })

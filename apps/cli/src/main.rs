@@ -8,6 +8,7 @@ use keep_platform::{Keystore, MemoryKeystore, SystemKeystore, data_dir};
 use keep_vault::master::new_kdf_params;
 use keep_vault::sealed::KdfParams;
 use otpkeep_cli::{Context, LOCK_WAIT, Prompt, run};
+use zeroize::Zeroizing;
 
 /// Set to `memory` to use an empty in-memory keystore instead of the system one (for tests).
 const KEYSTORE_OVERRIDE: &str = "OTPKEEP_KEYSTORE";
@@ -34,11 +35,13 @@ fn ask(prompt: Prompt) -> Option<String> {
     }
 }
 
+/// Asks for a new password twice. Both answers are wiped when they are dropped; the one returned is moved out,
+/// not copied, and the caller wraps it the same way.
 fn new_password(label: &str) -> Option<String> {
-    let first = rpassword::prompt_password(label).ok()?;
-    let again = rpassword::prompt_password("Again: ").ok()?;
+    let mut first = Zeroizing::new(rpassword::prompt_password(label).ok()?);
+    let again = Zeroizing::new(rpassword::prompt_password("Again: ").ok()?);
     if first == again {
-        return Some(first);
+        return Some(std::mem::take(&mut *first));
     }
     let _ = writeln!(stderr(), "otpkeep: the passwords do not match");
     None

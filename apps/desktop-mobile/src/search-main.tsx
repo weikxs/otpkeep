@@ -3,7 +3,6 @@ import type { Settings } from "./main/api";
 import { insideApp } from "./panel/api";
 import { strings } from "./panel/i18n";
 import { type SearchApi, tauriSearchApi } from "./search/api";
-import { demoSearchApi } from "./search/demo";
 import { searchStrings } from "./search/i18n";
 import { SearchApp } from "./search/SearchApp";
 import { applyTheme, languageOf } from "./shared/appearance";
@@ -47,10 +46,13 @@ if (root) {
         await listen<Settings>("settings-changed", (event) => show(api, event.payload, choose));
       },
     );
-  } else {
-    // Outside the app (a browser preview) it shows made-up accounts; the language is the page's own.
-    const api = demoSearchApi();
-    const choose = (language: LanguageSetting) => show(api, { theme: "system", language }, choose);
-    show(api, undefined, choose);
+  } else if (import.meta.env.DEV || import.meta.env.MODE === "demo") {
+    // Outside the app it shows made-up accounts, in development and the browser tests' build only; the
+    // language is the page's own.
+    void import("./search/demo").then(({ demoSearchApi }) => {
+      const api = demoSearchApi();
+      const choose = (language: LanguageSetting) => show(api, { theme: "system", language }, choose);
+      show(api, undefined, choose);
+    });
   }
 }

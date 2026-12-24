@@ -3,6 +3,7 @@
 //!
 //! One thread waits in `accept` and does nothing else: no timer, no polling. Each connection carries one
 //! request, read with a size limit and a short timeout, answered on the same thread. Codes are never logged.
+//! A connection from a process of another user is closed unanswered (design/07-platform.md §2.6).
 
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -53,6 +54,10 @@ pub fn stop(app: &AppHandle) {
 
 /// Answers one connection.
 fn serve(app: &AppHandle, stream: &UnixStream) {
+    if !app_socket::from_own_user(stream) {
+        tracing::warn!("a process of another user connected to the scripts' socket; refused");
+        return;
+    }
     let timeouts = stream
         .set_read_timeout(Some(app_socket::TIMEOUT))
         .and_then(|()| stream.set_write_timeout(Some(app_socket::TIMEOUT)));

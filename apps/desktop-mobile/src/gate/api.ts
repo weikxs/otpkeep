@@ -50,7 +50,11 @@ export class GateFailure extends Error {
 }
 
 export interface GateApi {
-  entries(query: string): Promise<EntryList>;
+  /**
+   * The entries matching `query`. `refresh` marks a fetch the page makes by itself (a code ended), which
+   * does not count as the person using the page, so an idle session still ends.
+   */
+  entries(query: string, refresh?: boolean): Promise<EntryList>;
   edit(id: string, edit: EntryEdit): Promise<GateEntry>;
   setShortcut(id: string, shortcut: string | null): Promise<GateEntry>;
   /** OTPKeep copies the entry's current code; returns seconds until the clipboard is cleared (0: never). */
@@ -145,7 +149,8 @@ function client(session: string, fetchFn: Fetch): GateApi {
     return parsed;
   };
   return {
-    entries: async (query) => (await call("GET", `/api/entries?q=${encodeURIComponent(query)}`)) as EntryList,
+    entries: async (query, refresh = false) =>
+      (await call("GET", `/api/entries?q=${encodeURIComponent(query)}${refresh ? "&refresh=true" : ""}`)) as EntryList,
     edit: async (id, edit) =>
       ((await call("PATCH", `/api/entries/${encodeURIComponent(id)}`, edit)) as { entry: GateEntry }).entry,
     setShortcut: async (id, shortcut) =>

@@ -178,4 +178,19 @@ pub trait Backend: Send + Sync + 'static {
     fn set_language(&self, language: &str) -> Result<String, GateError>;
     /// A file of the page (`gate.html`, `assets/…`).
     fn asset(&self, path: &str) -> Option<Asset>;
+    /// The server stopped by itself, for `why`; called once, after the session has ended. The app updates
+    /// what it shows and, for [`Stopped::LinkReused`], tells the person.
+    fn stopped(&self, why: Stopped) {
+        let _ = why;
+    }
+}
+
+/// Why the server stopped by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stopped {
+    /// No session was open and no link was waiting.
+    Idle,
+    /// Someone opened a link that had already been used: whoever used it first may not be the person's
+    /// browser, so the session was ended (design/07-platform.md §2.5).
+    LinkReused,
 }

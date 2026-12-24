@@ -7,15 +7,16 @@ use keep_transfer::source::{Source, SourceError, read_source, read_text};
 use keep_vault::VaultDoc;
 use keep_vault::open::{CreateError, create_vault};
 use serde::Deserialize;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use super::import_view::{ImportView, view};
-use super::key::{read_spec, read_typed_secret};
+use super::key::{REDACTED, read_spec, read_typed_secret, typed_secret};
 use super::{Core, CoreError, Vault};
 use crate::staging::Staged;
 
-/// What the manual form sends (PRD FR-2.2). The secret is typed by the person, so it does come in.
-#[derive(Debug, Clone, Deserialize)]
+/// What the manual form sends (PRD FR-2.2). The secret is typed by the person, so it does come in; it is wiped
+/// when the form is dropped and never shown by `Debug`.
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManualForm {
     #[serde(default)]
@@ -24,7 +25,8 @@ pub struct ManualForm {
     pub issuer: String,
     #[serde(default)]
     pub account: String,
-    pub secret: String,
+    #[serde(deserialize_with = "typed_secret")]
+    pub secret: Zeroizing<String>,
     /// `totp`, `hotp` or `steam`.
     pub kind: String,
     #[serde(default = "default_algorithm")]
@@ -37,10 +39,19 @@ pub struct ManualForm {
     pub counter: u64,
 }
 
-impl Drop for ManualForm {
-    /// The typed secret is wiped when the form is dropped.
-    fn drop(&mut self) {
-        self.secret.zeroize();
+impl std::fmt::Debug for ManualForm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManualForm")
+            .field("title", &self.title)
+            .field("issuer", &self.issuer)
+            .field("account", &self.account)
+            .field("secret", &REDACTED)
+            .field("kind", &self.kind)
+            .field("algorithm", &self.algorithm)
+            .field("digits", &self.digits)
+            .field("period_s", &self.period_s)
+            .field("counter", &self.counter)
+            .finish()
     }
 }
 

@@ -1,10 +1,10 @@
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 
 use super::{
-    AskError, MAX_LINE, MessageError, Request, Response, ask, listen, read_message, remove,
-    socket_path, write_message,
+    AskError, MAX_LINE, MessageError, Request, Response, ask, from_own_user, is_owner, listen,
+    listen_on, peer_uid, read_message, remove, socket_path, write_message,
 };
 
 /// A short private folder: socket paths are limited to about 100 bytes.
@@ -176,4 +176,59 @@ fn reads_only_the_first_line() {
 
     assert_eq!(read.query, "a");
     assert!(first.ends_with('\n'));
+}
+
+#[test]
+fn the_peer_of_a_connection_is_this_user() {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let own = nix::unistd::geteuid().as_raw();
+
+    assert_eq!(peer_uid(&ours).unwrap(), own);
+    assert!(from_own_user(&ours));
+    assert!(from_own_user(&theirs));
+}
+
+#[test]
+fn a_connection_through_the_socket_is_checked() {
+    let dir = temp_dir();
+    let listener = listen(dir.path()).unwrap();
+    let client = UnixStream::connect(socket_path(dir.path())).unwrap();
+
+    let (accepted, _) = listener.accept().unwrap();
+
+    assert!(from_own_user(&accepted));
+    drop(client);
+}
+
+#[test]
+fn other_users_and_unknown_peers_are_refused() {
+    assert!(is_owner(Ok(501), 501));
+    assert!(!is_owner(Ok(0), 501), "not even root");
+    assert!(!is_owner(Ok(502), 501));
+    assert!(!is_owner(
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported)),
+        501
+    ));
+}
+
+#[test]
+fn another_socket_in_the_folder_is_private_and_kept_while_live() {
+    let dir = temp_dir();
+
+    let live = listen_on(dir.path(), "instance.sock").unwrap();
+
+    let mode = std::fs::metadata(dir.path().join("instance.sock"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+    assert_eq!(
+        listen_on(dir.path(), "instance.sock")
+            .err()
+            .map(|e| e.kind()),
+        Some(std::io::ErrorKind::AddrInUse)
+    );
+    // The check connected once: that is how a second app asks the first to come forward.
+    assert!(live.accept().is_ok());
 }

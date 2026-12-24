@@ -4,8 +4,8 @@
 use keep_keyuri::{KeyUriFault, parse_secret};
 use keep_passcode::{CodeKind, CodeSpec, Digest, Moment, SecretKey, derive_passcode};
 use keep_vault::edit::Change;
-use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
+use serde::{Deserialize, Deserializer, Serialize};
+use zeroize::Zeroizing;
 
 use super::{Core, CoreError, Vault, find};
 
@@ -26,12 +26,13 @@ pub struct KeyInfo {
     pub short_secret: bool,
 }
 
-/// New parameters, and a new secret when one is typed (empty keeps the current secret).
-#[derive(Debug, Clone, Deserialize)]
+/// New parameters, and a new secret when one is typed (empty keeps the current secret). The secret is wiped
+/// when the form is dropped and never shown by `Debug`.
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KeyForm {
-    #[serde(default)]
-    pub secret: String,
+    #[serde(default, deserialize_with = "typed_secret")]
+    pub secret: Zeroizing<String>,
     pub kind: String,
     pub algorithm: String,
     pub digits: u8,
@@ -40,11 +41,31 @@ pub struct KeyForm {
     pub counter: u64,
 }
 
-impl Drop for KeyForm {
-    /// A typed secret is wiped when the form is dropped.
-    fn drop(&mut self) {
-        self.secret.zeroize();
+impl std::fmt::Debug for KeyForm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyForm")
+            .field("secret", &REDACTED)
+            .field("kind", &self.kind)
+            .field("algorithm", &self.algorithm)
+            .field("digits", &self.digits)
+            .field("period_s", &self.period_s)
+            .field("counter", &self.counter)
+            .finish()
     }
+}
+
+/// What `Debug` shows in place of a typed secret.
+pub(crate) const REDACTED: &str = "…";
+
+/// Reads a secret typed in a window straight into memory that is wiped when dropped.
+///
+/// # Errors
+///
+/// Returns the deserializer's error for anything but a string.
+pub(crate) fn typed_secret<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Zeroizing<String>, D::Error> {
+    String::deserialize(deserializer).map(Zeroizing::new)
 }
 
 /// A code specification from the form's fields; Steam ignores the algorithm and digits.

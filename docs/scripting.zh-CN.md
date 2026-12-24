@@ -205,7 +205,7 @@ otpkeep code "example vpn" | some-vpn-client --otp-stdin
 | Windows | 暂无 |
 | 设置了 `OTPKEEP_DATA_DIR` | `$OTPKEEP_DATA_DIR/app.sock` |
 
-- Unix 域流式套接字。所在目录权限为 `0700`，套接字为 `0600`：只有运行 App 的用户能连接。
+- Unix 域流式套接字。所在目录权限为 `0700`，套接字为 `0600`：只有运行 App 的用户能连接。App 还会核对每个连接进程的用户 ID，其他用户（包括 root）的连接不作应答直接关闭。
 - **每个连接一个请求：** 发送一行以换行结尾的 JSON，读回一行；之后 App 关闭连接。
 - 每行最多 **4096 字节**。双方收发各最多等待 **2 秒**。
 - 只有 App 运行时才回答；App 退出时删除套接字。

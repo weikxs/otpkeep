@@ -101,6 +101,22 @@ describe("connect", () => {
     expect((fetchFn.mock.calls[1]?.[1] as RequestInit).body).toBe(JSON.stringify({ language: "en" }));
   });
 
+  it("marks the page's own refreshes so they do not count as using it", async () => {
+    const { win, storage } = fakeWindow("");
+    storage.set("otpkeep-session", "s1");
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce(reply(200, { entries: [], nowMs: 0 }))
+      .mockResolvedValueOnce(reply(200, { entries: [], nowMs: 0 }));
+    const api = await connect(win, fetchFn);
+
+    await api.entries("git");
+    await api.entries("git", true);
+
+    expect(fetchFn.mock.calls[0]?.[0]).toBe("/api/entries?q=git");
+    expect(fetchFn.mock.calls[1]?.[0]).toBe("/api/entries?q=git&refresh=true");
+  });
+
   it("treats an unreadable refusal as unknown", async () => {
     const { win, storage } = fakeWindow("");
     storage.set("otpkeep-session", "s1");

@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -8,7 +9,8 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::{BODY_LIMIT, test_router};
-use crate::api::{Asset, Backend, Copied, EntryEdit, GateEntry, GateError};
+use crate::api::{Asset, Backend, Copied, EntryEdit, GateEntry, GateError, Stopped};
+use crate::session::{HEARTBEAT_TIMEOUT_MS, IDLE_MS};
 
 const PORT: u16 = 4321;
 const HOST: &str = "127.0.0.1:4321";
@@ -18,6 +20,7 @@ struct Demo {
     entries: Mutex<Vec<GateEntry>>,
     copied: Mutex<Vec<String>>,
     language: Mutex<String>,
+    stopped: Mutex<Vec<Stopped>>,
 }
 
 fn demo_entry(id: &str, title: &str) -> GateEntry {
@@ -111,6 +114,10 @@ impl Backend for Demo {
             mime: "text/html".to_owned(),
         })
     }
+
+    fn stopped(&self, why: Stopped) {
+        self.stopped.lock().unwrap().push(why);
+    }
 }
 
 struct Page {
@@ -118,13 +125,17 @@ struct Page {
     link: String,
 }
 
-fn page() -> (Page, super::TestHandle) {
-    let backend = Arc::new(Demo {
+fn demo() -> Arc<Demo> {
+    Arc::new(Demo {
         entries: Mutex::new(vec![demo_entry("e1", "GitHub"), demo_entry("e2", "Mail")]),
         copied: Mutex::new(Vec::new()),
         language: Mutex::new("system".to_owned()),
-    });
-    let (router, handle) = test_router(backend, Arc::new(|| 1_000_000), PORT);
+        stopped: Mutex::new(Vec::new()),
+    })
+}
+
+fn page() -> (Page, super::TestHandle) {
+    let (router, handle) = test_router(demo(), Arc::new(|| 1_000_000), PORT);
     let link = handle.link();
     (Page { router, link }, handle)
 }
@@ -539,6 +550,7 @@ async fn a_real_server_listens_on_loopback_and_hands_out_links() {
         entries: Mutex::new(Vec::new()),
         copied: Mutex::new(Vec::new()),
         language: Mutex::new("system".to_owned()),
+        stopped: Mutex::new(Vec::new()),
     });
     let gate = super::RunningGate::start(backend, Arc::new(|| 1_000_000))
         .await
@@ -550,4 +562,127 @@ async fn a_real_server_listens_on_loopback_and_hands_out_links() {
     gate.stop();
     assert!(gate.is_stopped());
     assert_eq!(gate.new_link().unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_reused_link_ends_the_session_and_tells_the_app() {
+    // Someone else redeemed the link first; the person's browser then finds it used.
+    let backend = demo();
+    let (router, handle) = test_router(backend.clone(), Arc::new(|| 1_000_000), PORT);
+    let page = Page {
+        router,
+        link: handle.link(),
+    };
+    let first = session(&page).await;
+
+    let (status, body) = send(
+        &page.router,
+        api(
+            "POST",
+            "/api/session",
+            None,
+            Some(json!({ "link": page.link })),
+        ),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"]["code"], "LINK_USED");
+    let (status, _) = send(&page.router, api("GET", "/api/entries", Some(&first), None)).await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "the first session is over"
+    );
+    assert_eq!(*backend.stopped.lock().unwrap(), [Stopped::LinkReused]);
+
+    // A stopped server opens no new session, even for a fresh link, and says so only once.
+    let fresh = handle.link();
+    let (status, _) = send(
+        &page.router,
+        api("POST", "/api/session", None, Some(json!({ "link": fresh }))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(backend.stopped.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn refreshing_by_itself_does_not_keep_an_idle_session() {
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let clock = {
+        let now = Arc::clone(&now);
+        Arc::new(move || now.load(Ordering::SeqCst))
+    };
+    let (router, handle) = test_router(demo(), clock, PORT);
+    let page = Page {
+        router,
+        link: handle.link(),
+    };
+    let session = session(&page).await;
+    let step = HEARTBEAT_TIMEOUT_MS / 2;
+
+    // Heartbeats and the page's own refreshes, but nothing the person did, for longer than the idle limit.
+    let mut waited = 0;
+    while waited <= IDLE_MS {
+        now.fetch_add(step, Ordering::SeqCst);
+        waited += step;
+        send(
+            &page.router,
+            api("POST", "/api/heartbeat", Some(&session), None),
+        )
+        .await;
+        send(
+            &page.router,
+            api("GET", "/api/entries?refresh=true", Some(&session), None),
+        )
+        .await;
+    }
+
+    let (status, body) = send(
+        &page.router,
+        api("GET", "/api/entries", Some(&session), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"]["code"], "NO_SESSION");
+}
+
+#[tokio::test]
+async fn searching_counts_as_an_action() {
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let clock = {
+        let now = Arc::clone(&now);
+        Arc::new(move || now.load(Ordering::SeqCst))
+    };
+    let (router, handle) = test_router(demo(), clock, PORT);
+    let page = Page {
+        router,
+        link: handle.link(),
+    };
+    let session = session(&page).await;
+    let step = HEARTBEAT_TIMEOUT_MS / 2;
+
+    let mut waited = 0;
+    while waited <= IDLE_MS {
+        now.fetch_add(step, Ordering::SeqCst);
+        waited += step;
+        send(
+            &page.router,
+            api("POST", "/api/heartbeat", Some(&session), None),
+        )
+        .await;
+        send(
+            &page.router,
+            api("GET", "/api/entries?q=git", Some(&session), None),
+        )
+        .await;
+    }
+
+    let (status, _) = send(
+        &page.router,
+        api("GET", "/api/entries", Some(&session), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }
