@@ -1,5 +1,7 @@
 //! Sources too large to import at once are refused with a clear reason, before they cost much.
 
+use std::fmt::Write as _;
+
 use super::{MAX_TEXT_BYTES, SourceError, find_ignoring_ascii_case, read_source, read_text};
 use crate::goldenpassport::limit_tests::reference_bomb;
 use crate::import::MAX_IMPORT_CANDIDATES;
@@ -7,9 +9,11 @@ use crate::import::MAX_IMPORT_CANDIDATES;
 const DEMO: &str = "JBSWY3DPEHPK3PXP";
 
 fn links(count: usize) -> String {
-    (0..count)
-        .map(|n| format!("otpauth://totp/Demo:demo{n}?secret={DEMO}\n"))
-        .collect()
+    let mut text = String::new();
+    for n in 0..count {
+        let _ = writeln!(text, "otpauth://totp/Demo:demo{n}?secret={DEMO}");
+    }
+    text
 }
 
 #[test]

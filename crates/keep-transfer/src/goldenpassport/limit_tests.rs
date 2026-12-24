@@ -5,10 +5,7 @@ use keep_passcode::{CodeSpec, SecretKey};
 use plist::Value;
 use zeroize::Zeroizing;
 
-use super::{
-    GpError, GpExportItem, MAX_PLIST_EVENTS, archive_capacity, read_secrets, wipe_plist,
-    write_secrets,
-};
+use super::{GpError, GpExportItem, archive_capacity, read_secrets, wipe_plist, write_secrets};
 
 /// A binary plist of `depth` arrays, each holding the next one twice, ending in a one-letter string: about
 /// `3 * depth` bytes that a tree reader expands to `2^depth` copies of the string.
@@ -46,7 +43,6 @@ fn a_small_plist_of_shared_objects_is_refused_before_it_is_built() {
 fn a_plist_that_shares_a_little_is_still_read_as_a_plist() {
     // 2^10 copies stay well under the limit: refused only because it is not an archive of accounts.
     let small = reference_bomb(10);
-    assert!(1u64 << 11 < MAX_PLIST_EVENTS);
 
     assert_eq!(read_secrets(&small).err(), Some(GpError::NotRecognized));
 }
