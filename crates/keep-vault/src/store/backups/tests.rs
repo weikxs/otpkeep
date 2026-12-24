@@ -45,7 +45,7 @@ fn age_comes_from_the_modification_time() {
     let path = pairing_backup_path(&paths, u64::MAX / 2);
     fs::create_dir_all(paths.backups()).unwrap();
     fs::write(&path, b"x").unwrap();
-    let long_ago = UNIX_EPOCH + Duration::from_millis(1_000);
+    let long_ago = UNIX_EPOCH + Duration::from_secs(1);
     fs::File::options()
         .write(true)
         .open(&path)
