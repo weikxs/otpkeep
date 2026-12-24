@@ -35,11 +35,22 @@ We credit reporters in the release notes unless they prefer to stay anonymous.
   password when no keystore is available. Secrets are never stored in plain text.
 - OTPKeep reads only its own data. Another app's export is opened only when you choose the file, and only
   for reading.
-- No telemetry. The app talks to the network only for the actions you start: a pairing or sync window on
-  your local network, a time check, or an update check (both off by default).
-- Pairing and sync happen only on the same local network, inside a short window you open, one device at a
-  time, and every sync needs a one-time code and your approval on the other device.
-- The local browser page and the optional local HTTP API listen on loopback only and require a token.
+- No telemetry, no update check and no internet time check. The app talks to other devices only for a
+  pairing or sync window you open.
+- Pairing and sync use your local network and, on macOS, Bluetooth LE. They happen only inside a short window
+  you open, one device at a time, and every sync needs a one-time code and your approval on the other device.
+
+### Network surfaces
+
+These are every place where OTPKeep listens or connects:
+
+| Surface | When | Reach |
+|---|---|---|
+| mDNS (service announcement and discovery) | only while a pairing or sync window is open | local network |
+| TCP session for pairing and sync | only while a pairing or sync window is open | local network |
+| Bluetooth LE L2CAP channel (macOS) | only while a pairing or sync window is open | nearby devices |
+| Browser management page | only while you have it open | loopback only, every request needs the page's token |
+| Local script socket (`otpkeep code` asking the running app) | off by default; can be turned on in settings | this computer only (a local socket in your data folder; macOS and Linux) |
 
 ## Release packages and macOS
 
