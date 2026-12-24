@@ -9,8 +9,10 @@ use keep_link::Network;
 use keep_sync::flow::peer::PeerInfo;
 use keep_sync::lan::announce::FoundWindow;
 use keep_vault::history::HistoryField;
-use keep_vault::{DeviceId, EntryId, VaultDoc};
+use keep_vault::{EntryId, VaultDoc};
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use zeroize::Zeroizing;
 
 use crate::core::{Clock, Core, CoreError};
 
@@ -67,7 +69,6 @@ enum Ended {
         code: &'static str,
         doc: Box<VaultDoc>,
         overwritten: Vec<(EntryId, HistoryField, String)>,
-        participants: [DeviceId; 2],
     },
     /// Nothing to save.
     Stop(&'static str),
@@ -78,13 +79,11 @@ fn saved(
     code: &'static str,
     doc: VaultDoc,
     overwritten: Vec<(EntryId, HistoryField, String)>,
-    participants: [DeviceId; 2],
 ) -> Ended {
     Ended::Save {
         code,
         doc: Box::new(doc),
         overwritten,
-        participants,
     }
 }
 
@@ -100,6 +99,9 @@ struct Inner {
     notify: Arc<dyn Notify>,
     clock: Clock,
     state: Mutex<State>,
+    /// Held while a window is being opened, so a second one waits until the first is either running (and can
+    /// be closed) or gone: two windows never listen at once.
+    opening: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -108,9 +110,13 @@ struct State {
     asks: HashMap<u64, oneshot::Sender<bool>>,
     next_ask: u64,
     found: Vec<FoundWindow>,
-    /// The open pairing window's invite QR code (SVG), kept back until asked for.
-    invite: Option<String>,
-    task: Option<tokio::task::AbortHandle>,
+    /// The open pairing window's invite QR code (SVG), kept back until asked for. It carries the invite
+    /// secret, so it is wiped when dropped.
+    invite: Option<Zeroizing<String>>,
+    /// The running session. Aborting it drops everything it holds: listeners, announcements, codes.
+    task: Option<JoinHandle<()>>,
+    /// Sessions just aborted, until their tasks have really stopped; the next window waits for them.
+    closing: Vec<JoinHandle<()>>,
     /// Counts sessions, so a session that was closed cannot report afterwards.
     generation: u64,
 }
@@ -125,6 +131,7 @@ impl Syncer {
                 notify,
                 clock,
                 state: Mutex::new(State::default()),
+                opening: tokio::sync::Mutex::new(()),
             }),
         }
     }
@@ -162,15 +169,17 @@ impl Syncer {
     pub fn invite(&self) -> Option<String> {
         let state = self.state();
         state.view.session.as_ref()?;
-        state.invite.clone()
+        state.invite.as_ref().map(|svg| svg.as_str().to_owned())
     }
 
-    /// Closes the window or stops the session; nothing is saved from it.
+    /// Closes the window or stops the session; nothing is saved from it. Its listeners, announcements and
+    /// code go with it; call this too when the app quits.
     pub fn close(&self) {
         let cancelled = {
             let mut state = self.state();
             if let Some(task) = state.task.take() {
                 task.abort();
+                state.closing.push(task);
             }
             state.asks.clear();
             state.invite = None;
@@ -184,6 +193,15 @@ impl Syncer {
         };
         if cancelled {
             self.publish();
+        }
+    }
+
+    /// Waits until a session closed a moment ago has really stopped, so two windows never overlap.
+    async fn finish_closing(&self) {
+        let closing = std::mem::take(&mut self.state().closing);
+        for task in closing {
+            // An aborted task ends with a cancellation error; either way it has stopped.
+            let _ = task.await;
         }
     }
 
@@ -223,6 +241,11 @@ impl Syncer {
         };
         self.publish();
         Ok(generation)
+    }
+
+    /// Whether the session `generation` is still the current one (it was not closed meanwhile).
+    fn is_current(&self, generation: u64) -> bool {
+        self.state().generation == generation
     }
 
     /// Changes the session in progress, unless it is not this one any more.
@@ -277,12 +300,14 @@ impl Syncer {
         receiver
     }
 
-    fn keep_task(&self, generation: u64, task: tokio::task::AbortHandle) {
+    fn keep_task(&self, generation: u64, task: JoinHandle<()>) {
         let mut state = self.state();
         if state.generation == generation {
             state.task = Some(task);
         } else {
+            // Closed while it was starting.
             task.abort();
+            state.closing.push(task);
         }
     }
 
@@ -303,10 +328,9 @@ impl Syncer {
                 code,
                 doc,
                 overwritten,
-                participants,
             } => {
                 let mut core = self.core();
-                match core.commit_session(*doc, &overwritten, &participants) {
+                match core.commit_session(*doc, &overwritten) {
                     Ok(()) => {
                         let count = core.list("").map(|l| l.len()).ok();
                         drop(core);

@@ -88,6 +88,7 @@ pub struct Channel<S> {
     remote_static: [u8; 32],
     received: usize,
     idle: Option<std::time::Duration>,
+    deadline: Option<tokio::time::Instant>,
 }
 
 /// Runs the opener's side of the handshake on an accepted connection. Returns the channel and the joiner's
@@ -197,6 +198,7 @@ fn finish<S>(stream: S, state: HandshakeState) -> Result<Channel<S>, ChannelErro
         remote_static,
         received: 0,
         idle: None,
+        deadline: None,
     })
 }
 
@@ -208,6 +210,16 @@ async fn write_frame<S: AsyncWrite + Unpin>(
     stream.write_u16(len).await?;
     stream.write_all(frame).await?;
     stream.flush().await?;
+    Ok(())
+}
+
+/// Appends `part` to `message` unless that would make it longer than `total`, the length the message
+/// announced (and reserved).
+fn append_within(message: &mut Vec<u8>, part: &[u8], total: usize) -> Result<(), ChannelError> {
+    if message.len().saturating_add(part.len()) > total {
+        return Err(ChannelError::Tampered);
+    }
+    message.extend_from_slice(part);
     Ok(())
 }
 
@@ -252,12 +264,46 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         self.idle = idle;
     }
 
+    /// From now on, sending or receiving after `deadline` fails with [`ChannelError::TimedOut`], however steady
+    /// the traffic (`SESSION_MAX`).
+    pub fn set_deadline(&mut self, deadline: Option<tokio::time::Instant>) {
+        self.deadline = deadline;
+    }
+
+    fn check_deadline(&self) -> Result<(), ChannelError> {
+        match self.deadline {
+            Some(deadline) if tokio::time::Instant::now() >= deadline => {
+                Err(ChannelError::TimedOut)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The deadline set with [`Channel::set_deadline`].
+    #[must_use]
+    pub fn deadline(&self) -> Option<tokio::time::Instant> {
+        self.deadline
+    }
+
     /// Sends one message of at most [`MAX_MESSAGE`] bytes.
     ///
     /// # Errors
     ///
     /// Returns [`ChannelError::TooLarge`] or a connection error.
     pub async fn send(&mut self, message: &[u8]) -> Result<(), ChannelError> {
+        match self.deadline {
+            Some(deadline) => {
+                // A send that could finish at once would beat the timer: check the deadline first.
+                self.check_deadline()?;
+                tokio::time::timeout_at(deadline, self.send_frames(message))
+                    .await
+                    .map_err(|_| ChannelError::TimedOut)?
+            }
+            None => self.send_frames(message).await,
+        }
+    }
+
+    async fn send_frames(&mut self, message: &[u8]) -> Result<(), ChannelError> {
         if message.len() > MAX_MESSAGE {
             return Err(ChannelError::TooLarge);
         }
@@ -283,8 +329,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
     /// Returns [`ChannelError::Tampered`] for a changed frame, [`ChannelError::TooLarge`], or a connection
     /// error.
     pub async fn recv(&mut self) -> Result<Zeroizing<Vec<u8>>, ChannelError> {
-        let mut message = Zeroizing::new(Vec::new());
-        let mut first = self.decrypt_frame().await?;
+        let first = self.decrypt_frame().await?;
         if first.len() < LENGTH_PREFIX {
             return Err(ChannelError::Tampered);
         }
@@ -294,22 +339,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         if total > MAX_MESSAGE || self.received.saturating_add(total) > MAX_SESSION {
             return Err(ChannelError::TooLarge);
         }
-        message.extend_from_slice(&first[LENGTH_PREFIX..]);
-        first.clear();
+        // The whole message fits in what is reserved here, so the buffer never moves and leaves no copy of the
+        // plaintext behind; a frame that would overflow it is refused before it is copied.
+        let mut message = Zeroizing::new(Vec::with_capacity(total));
+        append_within(&mut message, &first[LENGTH_PREFIX..], total)?;
+        drop(first);
         while message.len() < total {
             let next = self.decrypt_frame().await?;
-            message.extend_from_slice(&next);
-        }
-        if message.len() != total {
-            return Err(ChannelError::Tampered);
+            append_within(&mut message, &next, total)?;
         }
         self.received += total;
         Ok(message)
     }
 
     async fn decrypt_frame(&mut self) -> Result<Zeroizing<Vec<u8>>, ChannelError> {
-        let frame = match self.idle {
-            Some(idle) => tokio::time::timeout(idle, read_frame(&mut self.stream))
+        // Frames that are already waiting would beat the timer: steady traffic must not outlast the deadline.
+        self.check_deadline()?;
+        let idle_until = self.idle.map(|idle| tokio::time::Instant::now() + idle);
+        let until = idle_until.into_iter().chain(self.deadline).min();
+        let frame = match until {
+            Some(until) => tokio::time::timeout_at(until, read_frame(&mut self.stream))
                 .await
                 .map_err(|_| ChannelError::TimedOut)??,
             None => read_frame(&mut self.stream).await?,

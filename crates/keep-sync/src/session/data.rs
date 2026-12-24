@@ -8,7 +8,7 @@ use keep_vault::{
     DeviceTag, Entry, EntryId, Extra, Hlc, SyncGroup, Tombstone, VaultDoc, decode_vault,
     encode_vault,
 };
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 const KEY_KIND: u64 = 0;
 const KEY_BODY: u64 = 1;
@@ -19,6 +19,8 @@ const KIND_DONE: u64 = 4;
 const KIND_DIGEST: u64 = 5;
 const KIND_CERTIFICATE: u64 = 6;
 const SUMMARY_ITEM: usize = 16 + 32;
+/// Bytes a message needs besides its body: the map header, two keys, the kind and the body's length prefix.
+const ENVELOPE: usize = 16;
 
 /// One data-phase message.
 #[derive(Debug, Clone, PartialEq)]
@@ -43,7 +45,7 @@ impl Data {
     pub fn encode(&self) -> Zeroizing<Vec<u8>> {
         let int = |n: u64| Value::Integer(n.into());
         let (kind, body) = match self {
-            Self::Events(doc) => (KIND_EVENTS, Some(Value::Bytes(encode_vault(doc).to_vec()))),
+            Self::Events(doc) => (KIND_EVENTS, Some(Value::Bytes(owned(encode_vault(doc))))),
             Self::Summary(items) => {
                 let mut flat = Vec::with_capacity(items.len() * SUMMARY_ITEM);
                 for (id, hash) in items {
@@ -52,47 +54,50 @@ impl Data {
                 }
                 (KIND_SUMMARY, Some(Value::Bytes(flat)))
             }
-            Self::Entries(doc) => (KIND_ENTRIES, Some(Value::Bytes(encode_vault(doc).to_vec()))),
+            Self::Entries(doc) => (KIND_ENTRIES, Some(Value::Bytes(owned(encode_vault(doc))))),
             Self::Done => (KIND_DONE, None),
             Self::Digest(digest) => (KIND_DIGEST, Some(Value::Bytes(digest.to_vec()))),
             Self::Certificate(cert) => (KIND_CERTIFICATE, Some(Value::Bytes(cert.to_vec()))),
         };
         let mut pairs = vec![(int(KEY_KIND), int(kind))];
         pairs.extend(body.map(|b| (int(KEY_BODY), b)));
-        let mut value = Value::Map(pairs);
-        let mut bytes = Zeroizing::new(Vec::new());
+        let body_len = pairs.iter().map(|(_, v)| match v {
+            Value::Bytes(b) => b.len(),
+            _ => 0,
+        });
+        // The map, two small keys, a kind and the body's length prefix fit in this much.
+        let capacity = body_len.sum::<usize>() + ENVELOPE;
+        let value = Wiped(Value::Map(pairs));
+        // Reserved up front, so the encoding never moves and leaves no copy behind.
+        let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
         // Serializing an in-memory value into a Vec cannot fail.
-        let _ = ciborium::ser::into_writer(&value, &mut *bytes);
-        if let Value::Map(pairs) = &mut value {
-            for (_, v) in pairs.iter_mut() {
-                if let Value::Bytes(b) = v {
-                    zeroize::Zeroize::zeroize(b);
-                }
-            }
-        }
+        let _ = ciborium::ser::into_writer(&value.0, &mut *bytes);
         bytes
     }
 
-    /// Reads a message; `None` for anything malformed.
+    /// Reads a message; `None` for anything malformed. The decoded bytes are wiped before they are dropped.
     #[must_use]
     pub fn decode(input: &[u8]) -> Option<Self> {
-        let Value::Map(pairs) = ciborium::de::from_reader(input).ok()? else {
+        let mut value = Wiped(ciborium::de::from_reader(input).ok()?);
+        let Value::Map(pairs) = &mut value.0 else {
             return None;
         };
-        let get = |key: u64| {
-            pairs
-                .iter()
-                .find(|(k, _)| *k == Value::Integer(key.into()))
-                .map(|(_, v)| v)
+        let kind = match pairs
+            .iter()
+            .find(|(k, _)| *k == Value::Integer(KEY_KIND.into()))
+        {
+            Some((_, Value::Integer(kind))) => u64::try_from(*kind).ok()?,
+            _ => return None,
         };
-        let Value::Integer(kind) = get(KEY_KIND)? else {
-            return None;
-        };
-        let body = || match get(KEY_BODY) {
-            Some(Value::Bytes(bytes)) => Some(Zeroizing::new(bytes.clone())),
+        // Moved out, not copied: the only copy of the body is the one wiped on drop.
+        let mut body = || match pairs
+            .iter_mut()
+            .find(|(k, _)| *k == Value::Integer(KEY_BODY.into()))
+        {
+            Some((_, Value::Bytes(bytes))) => Some(Zeroizing::new(std::mem::take(bytes))),
             _ => None,
         };
-        match u64::try_from(*kind).ok()? {
+        match kind {
             KIND_EVENTS => Some(Self::Events(decode_vault(&body()?).ok()?)),
             KIND_SUMMARY => {
                 let flat = body()?;
@@ -118,6 +123,36 @@ impl Data {
     }
 }
 
+/// The bytes, moved out of their wiping wrapper rather than copied; the caller wipes them (here: [`Wiped`]).
+fn owned(mut bytes: Zeroizing<Vec<u8>>) -> Vec<u8> {
+    std::mem::take(&mut *bytes)
+}
+
+/// A CBOR value whose byte and text strings are wiped when it is dropped.
+struct Wiped(Value);
+
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
+fn wipe(value: &mut Value) {
+    match value {
+        Value::Bytes(bytes) => bytes.zeroize(),
+        Value::Text(text) => text.zeroize(),
+        Value::Array(items) => items.iter_mut().for_each(wipe),
+        Value::Map(pairs) => {
+            for (key, item) in pairs {
+                wipe(key);
+                wipe(item);
+            }
+        }
+        Value::Tag(_, inner) => wipe(inner),
+        _ => {}
+    }
+}
+
 /// A document holding only what is sent: no vault id, device keys or local fields.
 #[must_use]
 pub fn partial(
@@ -137,3 +172,6 @@ pub fn partial(
         extra: Extra::new(),
     }
 }
+
+#[cfg(test)]
+mod tests;

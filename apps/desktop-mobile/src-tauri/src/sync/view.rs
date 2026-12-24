@@ -145,7 +145,7 @@ pub const fn close_code(reason: CloseReason) -> &'static str {
         CloseReason::CodeLocked => "CODE_LOCKED",
         CloseReason::ConfirmTimeout => "PAIR_CONFIRM_TIMEOUT",
         CloseReason::AllowTimeout => "ALLOW_TIMEOUT",
-        CloseReason::DataIdle | CloseReason::SessionTimeout => "SESSION_TIMEOUT",
+        CloseReason::SessionTimeout => "SESSION_TIMEOUT",
         CloseReason::Done | CloseReason::Cancelled => "CANCELLED",
     }
 }

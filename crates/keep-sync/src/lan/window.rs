@@ -18,7 +18,8 @@ pub const HANDSHAKE_MS: u64 = 10 * 1000;
 pub const PAIR_CONFIRM_MS: u64 = 60 * 1000;
 /// `SYNC_ALLOW`: from a verified sync code until the person at the window allows the request.
 pub const SYNC_ALLOW_MS: u64 = 30 * 1000;
-/// `DATA_IDLE`: the longest silence while exchanging data.
+/// `DATA_IDLE`: the longest silence while exchanging data. Each side's channel enforces it on every receive,
+/// so a long exchange with steady traffic is bounded only by [`SESSION_MAX_MS`].
 pub const DATA_IDLE_MS: u64 = 30 * 1000;
 /// `SESSION_MAX`: from accepting the connection to the end of the session.
 pub const SESSION_MAX_MS: u64 = 5 * 60 * 1000;
@@ -89,8 +90,6 @@ pub enum CloseReason {
     ConfirmTimeout,
     /// The sync request was not allowed in time (`ALLOW_TIMEOUT`).
     AllowTimeout,
-    /// The data exchange went silent (`SESSION_TIMEOUT`).
-    DataIdle,
     /// The session ran too long (`SESSION_TIMEOUT`).
     SessionTimeout,
     /// The session finished.
@@ -139,8 +138,6 @@ pub struct LanWindow {
     current: Option<ConnectionId>,
     accepted_ms: u64,
     phase_ms: u64,
-    last_activity_ms: u64,
-    last_keepalive_ms: u64,
     connections: u8,
     wrong_codes: u8,
     timers: Timers,
@@ -152,6 +149,7 @@ impl LanWindow {
     /// # Errors
     ///
     /// Returns [`WindowError::BadWait`] for a wait outside one to five minutes.
+    #[cfg(test)]
     pub fn open(kind: WindowKind, wait_ms: u64, now_ms: u64) -> Result<Self, WindowError> {
         if !(WINDOW_WAIT_MIN_MS..=WINDOW_WAIT_MAX_MS).contains(&wait_ms) {
             return Err(WindowError::BadWait);
@@ -170,24 +168,10 @@ impl LanWindow {
             current: None,
             accepted_ms: now_ms,
             phase_ms: now_ms,
-            last_activity_ms: now_ms,
-            last_keepalive_ms: now_ms,
             connections: 0,
             wrong_codes: 0,
             timers,
         }
-    }
-
-    /// The window's timers.
-    #[must_use]
-    pub fn timers(&self) -> Timers {
-        self.timers
-    }
-
-    /// The window's kind.
-    #[must_use]
-    pub fn kind(&self) -> WindowKind {
-        self.kind
     }
 
     /// Where the window stands.
@@ -197,6 +181,7 @@ impl LanWindow {
     }
 
     /// Whether the window should be announced on the network.
+    #[cfg(test)]
     #[must_use]
     pub fn is_advertising(&self) -> bool {
         matches!(
@@ -206,18 +191,21 @@ impl LanWindow {
     }
 
     /// Whether the listening socket should be open.
+    #[cfg(test)]
     #[must_use]
     pub fn is_listening(&self) -> bool {
         self.is_advertising()
     }
 
     /// Time left until the window expires, for the countdown and the announcement.
+    #[cfg(test)]
     #[must_use]
     pub fn remaining_ms(&self, now_ms: u64) -> u64 {
         (self.opened_ms + self.wait_ms).saturating_sub(now_ms)
     }
 
     /// Wrong codes still allowed in this window.
+    #[cfg(test)]
     #[must_use]
     pub fn code_attempts_left(&self) -> u8 {
         CODE_ATTEMPTS - self.wrong_codes
@@ -269,35 +257,15 @@ impl LanWindow {
         if self.is_current(id) && self.status == WindowStatus::Handshaking {
             self.status = WindowStatus::AwaitingPerson;
             self.phase_ms = now_ms;
-            self.last_keepalive_ms = now_ms;
         }
     }
 
-    /// Both people confirmed (pairing) or the person allowed the request (sync): data may flow.
-    pub fn person_agreed(&mut self, now_ms: u64) {
+    /// Both people confirmed (pairing) or the person allowed the request (sync): data may flow. From now on
+    /// only `SESSION_MAX` applies here; silence in the data phase is the channel's `DATA_IDLE` timeout.
+    pub fn person_agreed(&mut self, _now_ms: u64) {
         if self.status == WindowStatus::AwaitingPerson {
             self.status = WindowStatus::Exchanging;
-            self.last_activity_ms = now_ms;
         }
-    }
-
-    /// Data moved in the data phase.
-    pub fn activity(&mut self, now_ms: u64) {
-        if self.status == WindowStatus::Exchanging {
-            self.last_activity_ms = now_ms;
-        }
-    }
-
-    /// Whether a keepalive should be sent now.
-    #[must_use]
-    pub fn keepalive_due(&self, now_ms: u64) -> bool {
-        self.status == WindowStatus::AwaitingPerson
-            && now_ms.saturating_sub(self.last_keepalive_ms) >= self.timers.keepalive_ms
-    }
-
-    /// A keepalive was sent.
-    pub fn keepalive_sent(&mut self, now_ms: u64) {
-        self.last_keepalive_ms = now_ms;
     }
 
     /// The session finished.
@@ -321,16 +289,18 @@ impl LanWindow {
             {
                 self.close(CloseReason::Expired)
             }
-            WindowStatus::Closed(_) | WindowStatus::Waiting => None,
+            WindowStatus::AwaitingPerson | WindowStatus::Exchanging if session_over => {
+                self.close(CloseReason::SessionTimeout)
+            }
+            // In the data phase the session reports no progress here: each side's channel times out a silent
+            // peer after `DATA_IDLE`, which ends the connection's task, and `SESSION_MAX` above bounds it.
+            WindowStatus::Closed(_) | WindowStatus::Waiting | WindowStatus::Exchanging => None,
             WindowStatus::Handshaking => {
                 if since(self.accepted_ms) >= self.timers.handshake_ms {
                     self.current = None;
                     self.status = WindowStatus::Waiting;
                 }
                 None
-            }
-            WindowStatus::AwaitingPerson | WindowStatus::Exchanging if session_over => {
-                self.close(CloseReason::SessionTimeout)
             }
             WindowStatus::AwaitingPerson => {
                 let (limit, reason) = match self.kind {
@@ -341,9 +311,6 @@ impl LanWindow {
                     .then(|| self.close(reason))
                     .flatten()
             }
-            WindowStatus::Exchanging => (since(self.last_activity_ms) > self.timers.data_idle_ms)
-                .then(|| self.close(CloseReason::DataIdle))
-                .flatten(),
         }
     }
 
