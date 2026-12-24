@@ -74,7 +74,7 @@ pub fn try_run() -> Result<(), tauri::Error> {
 
 /// The app lives in the menu bar: closing its last window (windows are closed when unused) does not end it;
 /// only Quit, which asks with an exit code, does. A code waiting to be cleared from the clipboard is cleared when
-/// the app quits, not left behind.
+/// the app quits, not left behind, and an open pairing or sync window is closed.
 #[cfg(desktop)]
 #[allow(
     clippy::needless_pass_by_value,
@@ -87,6 +87,10 @@ fn on_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         tauri::RunEvent::Exit => {
             if let Some(core) = app.try_state::<commands::AppCore>() {
                 core.clipboard().clear_now();
+            }
+            // An open pairing or sync window stops listening and announcing before the app goes.
+            if let Some(syncer) = app.try_state::<sync::Syncer>() {
+                syncer.close();
             }
             #[cfg(target_os = "macos")]
             native_unlock::stop(app);

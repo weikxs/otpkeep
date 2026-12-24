@@ -30,6 +30,7 @@ fn ask(prompt: Prompt) -> Option<String> {
         Prompt::NewBackupPassword => new_password("New backup password: "),
         Prompt::Confirm(question) => answer(&format!("{question} [y/N] ")),
         Prompt::Text(question) => answer(&format!("{question} ")),
+        Prompt::Invite => rpassword::prompt_password("Paste the invite (not shown): ").ok(),
     }
 }
 

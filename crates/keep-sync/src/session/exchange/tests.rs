@@ -4,6 +4,7 @@ use keep_vault::{EntryId, MemberKind, VaultDoc};
 use super::{Exchanged, SessionError, exchange_as_joiner, exchange_as_opener};
 use crate::channel::message::ErrorCode;
 use crate::digest::state_digest;
+use crate::housekeeping::{TOMBSTONE_GRACE_MS, prune_settled_tombstones};
 use crate::membership::{membership, sign_event};
 use crate::session::sync_data;
 use crate::testing::{
@@ -271,5 +272,43 @@ async fn a_connection_cut_at_any_point_never_leaves_the_joiner_ahead() {
     assert!(
         cuts > 10,
         "every step of the data phase was cut once ({cuts} cuts)"
+    );
+}
+
+#[tokio::test]
+async fn the_other_device_holds_a_tombstone_only_once_it_has_sent_it_back() {
+    let events = founded(1, &[2]);
+    let (a, b) = (member_doc(1, &events), member_doc(2, &events));
+    let (a, deleted) = add(&a, "Old", 1, MINUTE_MS);
+    let b = crate::merge::merge(&b, &a, &[]);
+    let a = keep_vault::edit::purge(&a, deleted, 2 * MINUTE_MS).unwrap();
+    let (on_a, on_b) = exchange(&a, &b, 3 * MINUTE_MS, 3 * MINUTE_MS).await;
+    let (on_a, on_b) = (on_a.unwrap(), on_b.unwrap());
+    let (id_a, id_b) = (identity(1).device_id().0, identity(2).device_id().0);
+    let late = 2 * MINUTE_MS + TOMBSTONE_GRACE_MS + DAY_MS;
+
+    // B may still fail to save this result and keep the entry: A must not count B yet.
+    assert_eq!(on_a.doc.tombstones[0].acked_by, vec![id_a]);
+    let mut both = vec![id_a, id_b];
+    both.sort_unstable();
+    assert_eq!(
+        on_b.doc.tombstones[0].acked_by, both,
+        "A sent it, so A holds it"
+    );
+    assert_eq!(on_a.digest, on_b.digest);
+    assert_eq!(
+        prune_settled_tombstones(&on_a.doc, late).tombstones.len(),
+        1,
+        "however long B stays away after a failed save"
+    );
+
+    // B saved it and syncs again: now A knows both hold it, and it can go once old enough.
+    let (again, _) = exchange(&on_a.doc, &on_b.doc, 4 * MINUTE_MS, 4 * MINUTE_MS).await;
+    let again = again.unwrap();
+    assert_eq!(again.doc.tombstones[0].acked_by, both);
+    assert!(
+        prune_settled_tombstones(&again.doc, late)
+            .tombstones
+            .is_empty()
     );
 }

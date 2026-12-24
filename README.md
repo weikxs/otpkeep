@@ -476,7 +476,6 @@ crates/
   keep-link         reaching another device over the local network or Bluetooth
   keep-ble          Bluetooth Low Energy transport
   keep-gate         the browser management page server
-  keep-ffi          reserved for Swift and Kotlin bindings
 docs/               development standards, the scripting guide and images
 fuzz/               fuzz targets for the parsers
 ```

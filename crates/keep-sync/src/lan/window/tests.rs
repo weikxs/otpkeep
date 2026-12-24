@@ -146,19 +146,15 @@ fn a_pairing_not_confirmed_in_time_is_cancelled() {
 }
 
 #[test]
-fn the_data_phase_times_out_only_when_idle() {
+fn the_window_leaves_silence_in_the_data_phase_to_the_channel() {
     let mut window = open(WindowKind::Sync);
     let id = handle(&mut window, T0);
     window.code_passed(id, T0 + S);
     window.person_agreed(T0 + 20 * S);
 
-    window.activity(T0 + 20 * S + DATA_IDLE_MS - 1);
-    assert_eq!(window.tick(T0 + 20 * S + DATA_IDLE_MS + 5), None);
+    // The session reports no progress to the window; a long exchange must not be cut at DATA_IDLE.
+    assert_eq!(window.tick(T0 + 20 * S + 3 * DATA_IDLE_MS), None);
     assert_eq!(window.status(), WindowStatus::Exchanging);
-    assert_eq!(
-        window.tick(T0 + 20 * S + 2 * DATA_IDLE_MS),
-        Some(CloseReason::DataIdle)
-    );
 }
 
 #[test]
@@ -170,7 +166,6 @@ fn a_session_never_lasts_longer_than_five_minutes() {
     let mut now = T0 + 2 * S;
     while now < T0 + SESSION_MAX_MS - DATA_IDLE_MS {
         now += DATA_IDLE_MS / 2;
-        window.activity(now);
         assert_eq!(window.tick(now), None);
     }
 
@@ -216,21 +211,4 @@ fn events_for_another_connection_are_ignored() {
     assert_eq!(window.status(), WindowStatus::Handshaking);
     window.code_passed(second, T0 + 3);
     assert_eq!(window.status(), WindowStatus::AwaitingPerson);
-}
-
-#[test]
-fn keepalives_are_due_every_ten_seconds_while_waiting_for_a_person() {
-    let mut window = open(WindowKind::Pair);
-    let id = handle(&mut window, T0);
-    window.code_passed(id, T0);
-
-    assert!(!window.keepalive_due(T0 + 9 * S));
-    assert!(window.keepalive_due(T0 + 10 * S));
-    window.keepalive_sent(T0 + 10 * S);
-    assert!(!window.keepalive_due(T0 + 15 * S));
-    window.person_agreed(T0 + 16 * S);
-    assert!(
-        !window.keepalive_due(T0 + 40 * S),
-        "the data phase sends data instead"
-    );
 }

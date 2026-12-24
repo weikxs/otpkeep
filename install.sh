@@ -114,7 +114,18 @@ detect_tools() {
 	fi
 }
 
-# Releases are only fetched over HTTPS; a plain http:// OTPKEEP_BASE_URL (a test server) is the only exception.
+# Releases are only fetched over HTTPS (TLS 1.2 or later). The only exception is a plain http://
+# OTPKEEP_BASE_URL on this machine (127.0.0.1 or localhost), the test server of the release checks.
+check_base_url() {
+	case "$BASE_URL" in
+	# No user info: "http://localhost:@other.host" would reach other.host.
+	*@*) fail "OTPKEEP_BASE_URL must not contain '@'" ;;
+	https://*) ;;
+	http://127.0.0.1 | http://127.0.0.1[:/]* | http://localhost | http://localhost[:/]*) ;;
+	*) fail "OTPKEEP_BASE_URL must use https:// (plain http:// is allowed only for 127.0.0.1 or localhost)" ;;
+	esac
+}
+
 secure() {
 	case "$BASE_URL" in https://*) return 0 ;; esac
 	return 1
@@ -128,6 +139,8 @@ download() {
 		else
 			curl -fsSL --retry 3 -o "$2" "$1"
 		fi
+	elif secure; then
+		wget --https-only --secure-protocol=TLSv1_2 -q -O "$2" "$1"
 	else
 		wget -q -O "$2" "$1"
 	fi
@@ -137,7 +150,14 @@ download() {
 # releases/latest redirects (no API call, so no rate limit).
 latest_version() {
 	if [ "$downloader" = curl ]; then
-		url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$BASE_URL/latest")
+		if secure; then
+			url=$(curl --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' "$BASE_URL/latest")
+		else
+			url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$BASE_URL/latest")
+		fi
+	elif secure; then
+		url=$(wget --https-only --secure-protocol=TLSv1_2 -S --spider "$BASE_URL/latest" 2>&1 |
+			sed -n 's/^ *[Ll]ocation: *//p' | tail -n 1 | tr -d '\r')
 	else
 		url=$(wget -S --spider "$BASE_URL/latest" 2>&1 | sed -n 's/^ *[Ll]ocation: *//p' | tail -n 1 | tr -d '\r')
 	fi
@@ -374,6 +394,7 @@ cleanup() {
 
 main() {
 	parse_args "$@"
+	check_base_url
 	detect_platform
 	detect_tools
 	[ "$os" = linux ] && choose_format

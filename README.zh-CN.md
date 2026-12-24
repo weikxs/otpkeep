@@ -429,7 +429,6 @@ crates/
   keep-link         通过局域网或蓝牙连接另一台设备
   keep-ble          低功耗蓝牙传输
   keep-gate         浏览器管理页服务
-  keep-ffi          预留给 Swift / Kotlin 绑定
 docs/               开发规范、脚本指南与图片
 fuzz/               解析器的模糊测试
 ```

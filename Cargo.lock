@@ -2370,10 +2370,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "keep-ffi"
-version = "0.2.1"
-
-[[package]]
 name = "keep-find"
 version = "0.2.1"
 dependencies = [
@@ -3257,7 +3253,6 @@ dependencies = [
 name = "otpkeep-cli"
 version = "0.2.1"
 dependencies = [
- "keep-ble",
  "keep-find",
  "keep-keyuri",
  "keep-link",
