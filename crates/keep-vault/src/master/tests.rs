@@ -1,5 +1,6 @@
 use super::{
-    KDF_MEMORY_KIB, KDF_PARALLELISM, KDF_TIME_COST, MasterError, derive_data_key, new_kdf_params,
+    KDF_MEMORY_KIB, KDF_PARALLELISM, KDF_TIME_COST, MAX_MEMORY_KIB, MAX_PARALLELISM, MAX_TIME_COST,
+    MasterError, derive_data_key, new_kdf_params,
 };
 use crate::sealed::KdfParams;
 
@@ -106,6 +107,31 @@ fn parameters_from_a_tampered_file_are_capped() {
     };
 
     for params in [huge_memory, huge_time, huge_lanes] {
+        assert_eq!(
+            derive_data_key("pw", &params).err(),
+            Some(MasterError::BadParams),
+            "{params:?}"
+        );
+    }
+}
+
+#[test]
+fn the_caps_are_tight_but_admit_every_cost_otpkeep_writes() {
+    for params in [
+        KdfParams {
+            m_cost_kib: MAX_MEMORY_KIB + 1,
+            ..quick(1)
+        },
+        KdfParams {
+            t_cost: MAX_TIME_COST + 1,
+            ..quick(1)
+        },
+        KdfParams {
+            p_cost: MAX_PARALLELISM + 1,
+            m_cost_kib: 8 * (MAX_PARALLELISM + 1),
+            ..quick(1)
+        },
+    ] {
         assert_eq!(
             derive_data_key("pw", &params).err(),
             Some(MasterError::BadParams),

@@ -398,3 +398,24 @@ fn a_newer_document_inside_a_current_file_stops() {
         StopReason::NewerFormat(9)
     );
 }
+
+#[test]
+fn a_file_of_another_kind_under_the_same_key_is_not_opened_as_the_vault() {
+    let dir = test_dir();
+    let paths = VaultPaths::new(dir.path());
+    let keystore = MemoryKeystore::new();
+    let open = create_vault(&paths, &keystore, WAIT).unwrap();
+    let local = open.seal_local(b"history").unwrap();
+    let backup = open.seal_copy().unwrap();
+    drop(open);
+
+    for other in [local, backup] {
+        fs::write(paths.vault(), &other).unwrap();
+        assert_eq!(
+            stopped(start(&paths, &keystore, WAIT)),
+            StopReason::Damaged {
+                previous_available: false
+            }
+        );
+    }
+}

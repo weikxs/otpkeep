@@ -4,13 +4,12 @@ use std::io::{IsTerminal, Write, stderr, stdin, stdout};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use keep_platform::{Keystore, MemoryKeystore, SystemKeystore, data_dir};
+use keep_platform::{
+    Keystore, MemoryKeystore, SystemKeystore, data_dir, memory_keystore_requested,
+};
 use keep_vault::master::new_kdf_params;
 use keep_vault::sealed::KdfParams;
 use otpkeep_cli::{Context, LOCK_WAIT, Prompt, run};
-
-/// Set to `memory` to use an empty in-memory keystore instead of the system one (for tests).
-const KEYSTORE_OVERRIDE: &str = "OTPKEEP_KEYSTORE";
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -67,7 +66,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let memory = MemoryKeystore::new();
     let system = SystemKeystore::new();
-    let keystore: &dyn Keystore = if std::env::var(KEYSTORE_OVERRIDE).as_deref() == Ok("memory") {
+    // OTPKEEP_KEYSTORE=memory, for tests; honoured only by debug builds (keep_platform::TEST_SWITCHES).
+    let keystore: &dyn Keystore = if memory_keystore_requested() {
         &memory
     } else {
         &system

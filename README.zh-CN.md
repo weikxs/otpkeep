@@ -133,7 +133,7 @@ e3cc9a4），8 个演示账户并设置主密码；GoldenPassport 0.1.7 为使�
 `vmmap --summary <pid>` 输出中的 “Physical footprint”，并把程序自己的所有进程（包括它启动的 `com.apple.WebKit.*`）
 相加；CPU 为 30～60 秒内由 `ps` 的 CPU 时间算出的平均值。设置主密码时，在 macOS 密码框中输入密码会让系统启动其
 自动填充服务（约 14 MB，归属系统、与其他程序共用）；默认的钥匙串方式无需输入密码，不会启动它。复现方法：用一个临时
-数据目录启动 OTPKeep（`OTPKEEP_DATA_DIR=/tmp/otpkeep-demo OTPKEEP_KEYSTORE=memory`），用 `otpkeep import` 导入演示账户，
+数据目录启动开发版 OTPKeep（`OTPKEEP_DATA_DIR=/tmp/otpkeep-demo OTPKEEP_KEYSTORE=memory`），用 `otpkeep import` 导入演示账户，
 在菜单栏放置一分钟，然后对其进程运行 `vmmap --summary`。
 
 <!-- /PERFORMANCE -->
@@ -372,6 +372,7 @@ print(reply["data"]["code"] if reply["ok"] else reply["error"]["code"])
 | **存放位置** | macOS `~/Library/Application Support/OTPKeep` · Windows `%LOCALAPPDATA%\OTPKeep` · Linux `$XDG_DATA_HOME/otpkeep`（默认 `~/.local/share/otpkeep`）；可用 `OTPKEEP_DATA_DIR` 指定 |
 | **本地加密** | XChaCha20-Poly1305；密钥存放在系统钥匙串（macOS 钥匙串、Windows 凭据管理器、Linux Secret Service），或用 Argon2id 从可选的主口令派生 |
 | **备份** | 用单独的备份口令加密 |
+| **删除** | 删除的账号在回收站保留 30 天；彻底删除（或回收站到期自动清空）后，它会从 `vault.okv` 和上一版副本 `vault.okv.prev` 中移除。之后仍可能暂时含有它的文件（都用同一密钥加密）：配对替换本机账号前做的那一份备份（`backups/pre-pairing-*.okv`；用 `otpkeep import <文件>` 把其中的账号加回来；写入 30 天后或下次配对生成新备份时删除），以及另存为 `*.damaged-*` 的损坏文件（另存 30 天后删除）。文件是删除而不是覆写，磁盘上可能残留旧数据块 |
 | **同步** | 设备身份为 Ed25519，通道为 Noise XX（X25519、ChaCha20-Poly1305、BLAKE2s）；一次性码用 SPAKE2 校验，录下的会话无法离线暴力破解 |
 | **剪贴板** | 复制的验证码不进入剪贴板历史类应用，最后一次复制 30 秒（可调）后或退出 OTPKeep 时清除，且只在剪贴板里仍是这个码时才清除 |
 | **网络** | 除了你打开窗口期间的局域网 / 蓝牙同步，以及 `127.0.0.1` 上的管理页，不联网 |

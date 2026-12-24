@@ -1,6 +1,8 @@
 use std::fs;
 
-use super::{VaultPaths, replace_vault};
+use super::{
+    VaultPaths, damaged_copies, damaged_copy, replace_vault, replace_vault_forgetting_previous,
+};
 use crate::store::test_dir;
 
 #[test]
@@ -87,4 +89,57 @@ fn finds_vault_files_written_by_newer_versions() {
     fs::write(dir.path().join("vault-v2.okv"), b"x").unwrap();
     fs::write(dir.path().join("vault-vX.okv"), b"x").unwrap();
     assert_eq!(paths.newer_vault_versions().unwrap(), vec![2, 3]);
+}
+
+#[test]
+fn forgetting_the_previous_version_leaves_only_the_new_one() {
+    let dir = test_dir();
+    let paths = VaultPaths::new(dir.path());
+    replace_vault(&paths, b"with a secret").unwrap();
+    replace_vault(&paths, b"still with it").unwrap();
+
+    replace_vault_forgetting_previous(&paths, b"without it").unwrap();
+
+    assert_eq!(fs::read(paths.vault()).unwrap(), b"without it");
+    assert_eq!(fs::read(paths.prev()).unwrap(), b"without it");
+    assert!(!paths.tmp().exists());
+    replace_vault(&paths, b"next").unwrap();
+    assert_eq!(fs::read(paths.prev()).unwrap(), b"without it");
+}
+
+#[test]
+fn forgetting_fails_without_touching_the_vault_when_it_cannot_be_written() {
+    let dir = test_dir();
+    let paths = VaultPaths::new(dir.path());
+    replace_vault(&paths, b"good").unwrap();
+    fs::create_dir(paths.tmp()).unwrap();
+
+    assert!(replace_vault_forgetting_previous(&paths, b"never written").is_err());
+    assert_eq!(fs::read(paths.vault()).unwrap(), b"good");
+}
+
+#[test]
+fn damaged_copies_are_named_beside_the_file_and_found_together() {
+    let dir = test_dir();
+    let paths = VaultPaths::new(dir.path());
+    replace_vault(&paths, b"good").unwrap();
+    let vault_copy = damaged_copy(&paths.vault(), 17);
+    let local_copy = damaged_copy(&paths.local(), 18);
+    for copy in [&vault_copy, &local_copy] {
+        fs::write(copy, b"damaged").unwrap();
+    }
+    fs::write(dir.path().join("other.okv.damaged-1"), b"x").unwrap();
+
+    assert_eq!(
+        vault_copy,
+        dir.path().join("vault.okv.damaged-17"),
+        "the name the restore and history code have always used"
+    );
+    let mut found: Vec<_> = damaged_copies(&paths)
+        .unwrap()
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    found.sort();
+    assert_eq!(found, [local_copy, vault_copy]);
 }

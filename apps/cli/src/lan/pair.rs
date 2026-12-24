@@ -216,7 +216,9 @@ pub(crate) fn pair_join(
         let path = service.backup_before_pairing().map_err(service_error)?;
         let _ = writeln!(
             out,
-            "Backed up this device's entries to {} before replacing them.",
+            "Backed up this device's entries to {} before replacing them. It is kept for 30 days; \
+             to add them back, run: otpkeep import \"{}\"",
+            path.display(),
             path.display()
         );
     }

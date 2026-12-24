@@ -119,19 +119,19 @@ fn builder() -> tauri::Builder<tauri::Wry> {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use keep_platform::{Keystore, MemoryKeystore, SystemKeystore, data_dir};
+    use keep_platform::{
+        Keystore, MemoryKeystore, SystemKeystore, data_dir, memory_keystore_requested,
+    };
     use keep_vault::service::system_now_ms;
     use keep_vault::store::VaultPaths;
 
-    /// Set to `memory` to use an empty in-memory keystore instead of the system one (for tests).
-    const KEYSTORE_OVERRIDE: &str = "OTPKEEP_KEYSTORE";
     /// How long to wait for another OTPKeep process to release the data.
     const LOCK_WAIT: Duration = Duration::from_secs(2);
 
     // First, so that what happens while the data opens is kept too.
     let log = log::Log::install();
-    let keystore: Box<dyn Keystore> = if std::env::var(KEYSTORE_OVERRIDE).as_deref() == Ok("memory")
-    {
+    // OTPKEEP_KEYSTORE=memory, for tests; honoured only by debug builds (keep_platform::TEST_SWITCHES).
+    let keystore: Box<dyn Keystore> = if memory_keystore_requested() {
         Box::new(MemoryKeystore::new())
     } else {
         Box::new(SystemKeystore::new())

@@ -44,7 +44,7 @@ describe("data that cannot be opened", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "恢复上一个版本" }));
     expect(fix).not.toHaveBeenCalled();
-    expect(screen.getByText(/损坏的文件会保留/u)).toBeTruthy();
+    expect(screen.getByText(/损坏的文件会在数据目录中保留 30 天/u)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "恢复" }));
 
     expect(await screen.findAllByTestId("entry")).toHaveLength(4);
