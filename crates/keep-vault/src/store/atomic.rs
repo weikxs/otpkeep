@@ -145,12 +145,10 @@ pub fn replace_vault_forgetting_previous(paths: &VaultPaths, bytes: &[u8]) -> io
     sync_dir(paths.dir())?;
     if let Err(error) = write_private(&paths.prev(), bytes) {
         tracing::warn!(kind = ?error.kind(), "previous vault version not rewritten; removing it");
-        match fs::remove_file(paths.prev()) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => {
-                tracing::warn!(kind = ?error.kind(), "previous vault version not removed")
-            }
+        if let Err(error) = fs::remove_file(paths.prev())
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(kind = ?error.kind(), "previous vault version not removed");
         }
     }
     Ok(())

@@ -53,7 +53,10 @@ pub(crate) fn pairing_backups(paths: &VaultPaths) -> io::Result<Vec<PairingBacku
             .and_then(|n| n.strip_prefix(PAIRING_PREFIX))
             .and_then(|n| n.strip_suffix(BACKUP_EXTENSION))
             .and_then(|n| n.parse::<u64>().ok());
-        if let Some(made_ms) = made_ms.filter(|_| entry.file_type().is_ok_and(|t| t.is_file())) {
+        let Some(made_ms) = made_ms else {
+            continue;
+        };
+        if entry.file_type()?.is_file() {
             found.push(PairingBackup {
                 made_ms,
                 path: entry.path(),

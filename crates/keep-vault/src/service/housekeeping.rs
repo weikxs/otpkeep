@@ -77,7 +77,7 @@ impl VaultService {
         match write_private(path, &resealed) {
             Ok(()) => tracing::info!("pre-pairing backup sealed again as a backup"),
             Err(error) => {
-                tracing::warn!(kind = ?error.kind(), "pre-pairing backup not sealed again")
+                tracing::warn!(kind = ?error.kind(), "pre-pairing backup not sealed again");
             }
         }
     }

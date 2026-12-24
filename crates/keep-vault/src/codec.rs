@@ -199,13 +199,12 @@ impl MapReader {
         };
         let mut valid = true;
         for (mut key, mut field) in raw {
-            match integer_key(&key).filter(|k| seen.insert(*k)) {
-                Some(k) => reader.pairs.push((k, field)),
-                None => {
-                    valid = false;
-                    wipe(&mut key);
-                    wipe(&mut field);
-                }
+            if let Some(k) = integer_key(&key).filter(|k| seen.insert(*k)) {
+                reader.pairs.push((k, field));
+            } else {
+                valid = false;
+                wipe(&mut key);
+                wipe(&mut field);
             }
         }
         if valid {
