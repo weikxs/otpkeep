@@ -346,7 +346,7 @@ time one is made, so OTPKeep does not show one until you press **Generate**; oth
 
 ### Browser management page
 
-Choose **Manage in the browser** from the menu. OTPKeep serves the page on `127.0.0.1` with a one-time link; the session ends when the tab closes or after 45 seconds without it.
+Choose **Manage in the browser** from the menu. OTPKeep serves the page on `127.0.0.1` with a one-time link that works once, within 20 seconds; the session ends when the tab closes or after 45 seconds without it, and after 15 minutes without you using the page. While the page is open, the menu offers **Browser page is open — Close**, which ends it without quitting OTPKeep. If a link is opened a second time, OTPKeep ends the session and tells you, since someone else may have used it first.
 You can rename accounts, write notes, set or clear each account's shortcut, and copy codes (OTPKeep writes the clipboard itself).
 
 ### Importing and exporting

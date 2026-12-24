@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use super::{Action, Line, items, lines, next_change_ms, same_shape};
+use super::{Action, Line, items, lines, next_change_ms, same_shape, with_gate_open};
 use crate::core::{EntryKind, MenuView, PanelEntry, PanelState, PanelStatus, Problem};
 
 const SEARCH: &str = "control+alt+super+Space";
@@ -395,4 +395,30 @@ fn a_thousand_accounts_are_laid_out_quickly() {
     assert_eq!(items(&menu).len(), 1 + 1030 + 5);
     // Twice the layout and one comparison take milliseconds; the bound is generous for slow machines.
     assert!(spent.as_millis() < 500, "{spent:?}");
+}
+
+#[test]
+fn an_open_browser_page_can_be_closed_from_the_menu() {
+    let ready = view(
+        PanelStatus::Ready,
+        vec![entry("e1", "Example Cloud", Some("123456"))],
+    );
+
+    let menu = with_gate_open(lines(&ready, None, false), false);
+
+    let ids = ids(&menu);
+    let manage = ids.iter().position(|id| *id == "manage").unwrap();
+    assert_eq!(ids[manage + 1], "close-gate");
+    assert_eq!(Action::of("close-gate"), Some(Action::CloseGate));
+    let zh = with_gate_open(lines(&ready, None, true), true);
+    assert_ne!(texts(&menu), texts(&zh));
+}
+
+#[test]
+fn a_locked_menu_still_offers_to_close_the_browser_page() {
+    let locked = view(PanelStatus::NeedsPassword, Vec::new());
+
+    let menu = with_gate_open(lines(&locked, None, false), false);
+
+    assert_eq!(ids(&menu), ["unlock", "open", "close-gate", "-", "quit"]);
 }

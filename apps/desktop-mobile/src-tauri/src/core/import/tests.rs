@@ -47,7 +47,7 @@ fn form(secret: &str, kind: &str) -> ManualForm {
         title: String::new(),
         issuer: "Example".to_owned(),
         account: "alex".to_owned(),
-        secret: secret.to_owned(),
+        secret: secret.to_owned().into(),
         kind: kind.to_owned(),
         algorithm: "SHA1".to_owned(),
         digits: 6,
@@ -332,6 +332,14 @@ fn nothing_is_staged_before_the_master_password() {
     let mut app = fresh(dir.path());
 
     assert_eq!(app.stage_text("anything"), Err(CoreError::NeedsPassword));
+}
+
+#[test]
+fn a_typed_secret_is_never_shown_by_debug() {
+    let shown = format!("{:?}", form("JBSWY3DPEHPK3PXP", "totp"));
+
+    assert!(!shown.contains("JBSWY3DPEHPK3PXP"), "{shown}");
+    assert!(shown.contains("alex"));
 }
 
 #[test]

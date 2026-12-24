@@ -123,3 +123,15 @@ fn is_idle_once_the_link_lapses_and_no_session_is_open() {
     sessions.end();
     assert!(sessions.is_idle(T0 + 1));
 }
+
+#[test]
+fn a_link_lasts_twenty_seconds() {
+    let mut sessions = Sessions::default();
+    let link = sessions.issue_link(T0).unwrap();
+
+    assert_eq!(LINK_TTL_MS, 20_000);
+    assert_eq!(
+        sessions.redeem(link.as_str(), T0 + 20_001),
+        Err(SessionError::LinkExpired)
+    );
+}

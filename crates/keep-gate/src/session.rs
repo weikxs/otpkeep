@@ -5,8 +5,9 @@
 
 use std::fmt::Write as _;
 
-/// How long a link may wait before it is opened (`WEB_LINK_TTL`).
-pub const LINK_TTL_MS: u64 = 60 * 1000;
+/// How long a link may wait before it is opened (`WEB_LINK_TTL`). Short, because the link passes through the
+/// browser's command line on its way to the page; enough for a browser that has to start first.
+pub const LINK_TTL_MS: u64 = 20 * 1000;
 /// A session ends this long after the last heartbeat (`WEB_HEARTBEAT_TIMEOUT`).
 pub const HEARTBEAT_TIMEOUT_MS: u64 = 45 * 1000;
 /// A session ends this long after the last action by the person (`WEB_IDLE`).

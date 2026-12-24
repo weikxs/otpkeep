@@ -7,5 +7,7 @@ pub mod api;
 pub mod server;
 pub mod session;
 
-pub use api::{Asset, Backend, Copied, EntryEdit, GateEntry, GateError, Language, ShortcutChange};
+pub use api::{
+    Asset, Backend, Copied, EntryEdit, GateEntry, GateError, Language, ShortcutChange, Stopped,
+};
 pub use server::RunningGate;

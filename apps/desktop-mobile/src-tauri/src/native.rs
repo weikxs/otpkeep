@@ -28,6 +28,34 @@ pub fn confirm(app: &AppHandle, question: &Question) -> bool {
         .blocking_show()
 }
 
+/// Tells the person something with an OK button; does not wait for it.
+pub fn tell(app: &AppHandle, notice: &Notice) {
+    let [title, body] = if chinese(app) { notice.zh } else { notice.en };
+    app.dialog()
+        .message(body)
+        .title(title)
+        .kind(MessageDialogKind::Warning)
+        .show(|_| {});
+}
+
+/// A notice in Chinese and English: title and text.
+pub struct Notice {
+    pub zh: [&'static str; 2],
+    pub en: [&'static str; 2],
+}
+
+/// A browser page link was opened twice, so the page's session was ended (design/07-platform.md §2.5).
+pub const LINK_REUSED: Notice = Notice {
+    zh: [
+        "浏览器管理页的会话已结束",
+        "这个一次性链接被打开了不止一次，可能有别人先于你的浏览器用了它。为安全起见，OTPKeep 已结束浏览器管理页的会话并关闭了页面服务。需要时请从 OTPKeep 重新打开。",
+    ],
+    en: [
+        "The browser page session was ended",
+        "The one-time link was opened more than once, so someone else may have used it before your browser. To be safe, OTPKeep ended the browser page's session and stopped its server. Open the page again from OTPKeep when you need it.",
+    ],
+};
+
 /// Whether the person reads Chinese: their setting, or the system's language.
 pub fn chinese(app: &AppHandle) -> bool {
     let chosen = app

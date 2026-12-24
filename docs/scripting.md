@@ -222,7 +222,8 @@ new version.
 | `OTPKEEP_DATA_DIR` set | `$OTPKEEP_DATA_DIR/app.sock` |
 
 - A Unix domain stream socket. Its folder is `0700` and the socket `0600`: only the user running the app can
-  connect.
+  connect. The app also checks the user ID of each connecting process and closes connections from any other
+  user, root included, without an answer.
 - **One request per connection:** send one line of JSON ending in a line break, read one line back; the app then
   closes the connection.
 - Each line is at most **4096 bytes**. Each side waits at most **2 seconds** to send or receive.

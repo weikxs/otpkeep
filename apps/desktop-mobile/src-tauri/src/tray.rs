@@ -54,11 +54,7 @@ impl TrayMenu {
 /// Returns the [`tauri::Error`] when the icon or its menu cannot be created.
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     app.manage(TrayMenu::default());
-    let lines = tray_menu::lines(
-        &menu_view(app),
-        search_shortcut(app).as_deref(),
-        chinese(app),
-    );
+    let lines = menu_lines(app, &menu_view(app));
     let (menu, items) = build(app, &lines)?;
     *app.state::<TrayMenu>().drawn() = Drawn {
         lines,
@@ -108,7 +104,7 @@ fn draw(app: &AppHandle) {
         // Unlocked here or in another window: the password window has done its work.
         unlock::close(app);
     }
-    let lines = tray_menu::lines(&view, search_shortcut(app).as_deref(), chinese(app));
+    let lines = menu_lines(app, &view);
     let Some(menu) = app.try_state::<TrayMenu>() else {
         return;
     };
@@ -139,6 +135,17 @@ fn draw(app: &AppHandle) {
     });
     let items = drawn.items.len();
     tracing::debug!(items, spent = ?started.elapsed(), "the menu bar menu was brought up to date");
+}
+
+/// What the menu lists for `view`, with the item that closes the browser page while it is open.
+fn menu_lines(app: &AppHandle, view: &MenuView) -> Vec<Line> {
+    let chinese = chinese(app);
+    let lines = tray_menu::lines(view, search_shortcut(app).as_deref(), chinese);
+    if crate::gate::is_open(app) {
+        tray_menu::with_gate_open(lines, chinese)
+    } else {
+        lines
+    }
 }
 
 /// Changes only the words of items whose words changed (new codes), keeping the menu as it is, even open.
@@ -269,6 +276,7 @@ fn chosen(app: &AppHandle, id: &str) {
         Action::Search => panels::show_search(app),
         Action::Open | Action::Restore => desktop::show_main(app, None),
         Action::Manage => crate::gate::open_in_browser(app),
+        Action::CloseGate => crate::gate::stop(app),
         Action::Sync => desktop::show_main(app, Some("sync")),
         Action::Settings => desktop::show_main(app, Some("settings")),
         Action::Unlock => unlock::show(app),

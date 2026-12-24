@@ -2,7 +2,8 @@
 //! work while the app holds the vault (docs/scripting.md).
 //!
 //! The socket is `app.sock` in the data directory: the directory is `0700` and the socket `0600`, so only the
-//! user who runs the app can connect. One request per connection, each a single line of JSON of at most
+//! user who runs the app can connect. The app also checks each connection's peer user ID ([`from_own_user`]),
+//! so a loosened mode or a socket reached some other way still answers no other user. One request per connection, each a single line of JSON of at most
 //! [`MAX_LINE`] bytes, answered with one line of JSON. Messages carry the protocol version `"v": 1`.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -211,18 +212,62 @@ pub fn ask(data_dir: &Path, request: &Request) -> Result<Response, AskError> {
 /// Returns [`io::ErrorKind::AddrInUse`] when another app answers on the socket, or the error of a step that
 /// failed.
 pub fn listen(data_dir: &Path) -> io::Result<UnixListener> {
+    if UnixStream::connect(socket_path(data_dir)).is_ok() {
+        return Err(io::Error::from(io::ErrorKind::AddrInUse));
+    }
+    listen_owned(data_dir, SOCKET_FILE)
+}
+
+/// Listens on the socket named `file` in `data_dir` for a caller that holds the app's instance lock, so no
+/// other app can be using it: a socket left there is removed without asking (no check-then-remove race after
+/// a crash). The directory is made private (`0700`) and the socket is private (`0600`).
+///
+/// # Errors
+///
+/// Returns the error of a step that failed.
+pub fn listen_owned(data_dir: &Path, file: &str) -> io::Result<UnixListener> {
     std::fs::create_dir_all(data_dir)?;
     std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(DIR_MODE))?;
-    let path = socket_path(data_dir);
-    if path.exists() {
-        if UnixStream::connect(&path).is_ok() {
-            return Err(io::Error::from(io::ErrorKind::AddrInUse));
-        }
-        std::fs::remove_file(&path)?;
+    let path = data_dir.join(file);
+    if let Err(error) = std::fs::remove_file(&path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        return Err(error);
     }
     let listener = UnixListener::bind(&path)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(SOCKET_MODE))?;
     Ok(listener)
+}
+
+/// The effective user ID of the process at the other end of `stream`: `SO_PEERCRED` on Linux, `getpeereid`
+/// on macOS and the BSDs.
+///
+/// # Errors
+///
+/// Returns the system's error when the peer cannot be asked.
+pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
+        Ok(getsockopt(stream, PeerCredentials)?.uid())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let (uid, _) = nix::unistd::getpeereid(stream)?;
+        Ok(uid.as_raw())
+    }
+}
+
+/// Whether the process at the other end of `stream` runs as the same user as this one. Connections from any
+/// other user, root included, are refused (design/07-platform.md §2.6).
+#[must_use]
+pub fn from_own_user(stream: &UnixStream) -> bool {
+    is_owner(peer_uid(stream), nix::unistd::geteuid().as_raw())
+}
+
+/// Whether a peer with `peer` (or none known) is the user `own`.
+fn is_owner(peer: io::Result<u32>, own: u32) -> bool {
+    peer.is_ok_and(|uid| uid == own)
 }
 
 /// Removes the socket when the app quits.

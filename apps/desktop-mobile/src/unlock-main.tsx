@@ -1,7 +1,6 @@
 import { render } from "preact";
 import type { Settings } from "./main/api";
 import { type PanelApi, insideApp, tauriApi } from "./panel/api";
-import { demoApi } from "./panel/demo";
 import { PasswordPrompt } from "./panel/EntryList";
 import { strings } from "./panel/i18n";
 import { applyTheme, languageOf } from "./shared/appearance";
@@ -29,8 +28,9 @@ if (root) {
     void Promise.all([tauriApi(), import("@tauri-apps/api/core")]).then(async ([api, { invoke }]) => {
       show(api, await invoke<Settings>("get_settings"));
     });
-  } else {
-    // Outside the app (a browser preview) the password "demo" opens the made-up data.
-    show(demoApi({ status: "needsPassword" }), undefined);
+  } else if (import.meta.env.DEV || import.meta.env.MODE === "demo") {
+    // Outside the app the password "demo" opens the made-up data, in development and the browser tests'
+    // build only.
+    void import("./panel/demo").then(({ demoApi }) => show(demoApi({ status: "needsPassword" }), undefined));
   }
 }

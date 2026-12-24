@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use keep_gate::{Asset, Backend, Copied, EntryEdit, GateEntry, GateError, RunningGate};
+use keep_gate::{Asset, Backend, Copied, EntryEdit, GateEntry, GateError, RunningGate, Stopped};
 use keep_vault::service::system_now_ms;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -156,6 +156,13 @@ impl Backend for AppBackend {
         Ok(settings.language.unwrap_or_else(|| "system".to_owned()))
     }
 
+    fn stopped(&self, why: Stopped) {
+        crate::tray::refresh(&self.app);
+        if why == Stopped::LinkReused {
+            crate::native::tell(&self.app, &crate::native::LINK_REUSED);
+        }
+    }
+
     fn asset(&self, path: &str) -> Option<Asset> {
         if path != "gate.html" && !path.starts_with("assets/") {
             return None;
@@ -196,6 +203,10 @@ fn gate_error(error: CoreError) -> GateError {
 }
 
 /// Starts the page server if needed and opens a new one-time link in the default browser.
+///
+/// The link reaches the browser on its command line, which other users of a Linux computer can read in
+/// `/proc` while the browser starts. A browser that finds its link already used makes the server end the
+/// session for everyone and the app say so (design/07-platform.md §2.5); the link also lapses quickly.
 pub fn open_in_browser(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -222,6 +233,8 @@ async fn new_link(app: &AppHandle) -> Result<String, String> {
         .map_err(|e| e.to_string())?
         .ok_or("the page server stopped at once")?;
     *server.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(gate);
+    // The menu offers to close the page while it is open.
+    crate::tray::refresh(app);
     Ok(link)
 }
 
@@ -233,16 +246,30 @@ fn existing_link(server: &GateServer) -> Result<Option<String>, String> {
     }
 }
 
-/// Stops the page server, ending its session.
+/// Whether the page server runs, so the browser page can be used.
+pub fn is_open(app: &AppHandle) -> bool {
+    app.try_state::<GateServer>().is_some_and(|server| {
+        server
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|gate| !gate.is_stopped())
+    })
+}
+
+/// Stops the page server, ending its session; the app keeps running.
 pub fn stop(app: &AppHandle) {
-    if let Some(server) = app.try_state::<GateServer>()
-        && let Some(gate) = server
+    let taken = app.try_state::<GateServer>().and_then(|server| {
+        server
             .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
-    {
+    });
+    if let Some(gate) = taken {
         gate.stop();
+        crate::tray::refresh(app);
     }
 }
 
