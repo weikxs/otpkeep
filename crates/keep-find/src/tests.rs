@@ -202,7 +202,9 @@ fn a_note_hit_reports_where_in_the_note_it_matched() {
 
     let hits = find(&entries, "抽屉");
 
-    assert_eq!(ranges(&hits[0], FieldKind::Note), [45..47]);
+    let note = ranges(&hits[0], FieldKind::Note);
+    assert_eq!(note.len(), 1);
+    assert_eq!(note[0], 45..47);
 }
 
 #[test]
