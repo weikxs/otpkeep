@@ -174,7 +174,7 @@ curl -fsSL https://raw.githubusercontent.com/weikxs/otpkeep/main/install.sh | sh
 | macOS 11+，Apple 芯片 | 把 `OTPKeep.app` 放进 `/Applications`（没有权限时放进 `~/Applications`），打开时不会再弹"来自互联网"的拦截 |
 | Debian、Ubuntu（x86_64） | `.deb`，用 `apt` 安装（会要求 `sudo`） |
 | Fedora、RHEL、openSUSE（x86_64） | `.rpm`，用 `dnf`、`zypper` 或 `yum` 安装（会要求 `sudo`） |
-| Arch Linux 及其衍生版（x86_64） | `.pkg.tar.zst`，用 `pacman` 安装（会要求 `sudo`） |
+| Arch Linux，需保持系统最新（x86_64） | `.pkg.tar.zst`，用 `pacman` 安装（会要求 `sudo`） |
 
 再运行一次就是升级。选项写在 `sh -s --` 后面，例如
 `curl -fsSL https://raw.githubusercontent.com/weikxs/otpkeep/main/install.sh | sh -s -- --version v0.1.0`：

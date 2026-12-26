@@ -22,6 +22,8 @@ function Fail([string]$Text) { Write-Host "verify-install: FAILED: $Text"; exit 
 $setup = @(Get-ChildItem -Path $Dist -Filter 'otpkeep_*_windows_amd64-setup.exe')
 if ($setup.Count -ne 1) { Fail "expected one otpkeep_*_windows_amd64-setup.exe in $Dist, found $($setup.Count)" }
 $setup = $setup[0].FullName
+# The version in the file name, without a -rc.N suffix (the installer lists the release's base version or all of it).
+$expected = ([System.IO.Path]::GetFileName($setup) -replace '^otpkeep_', '' -replace '_windows_amd64-setup\.exe$', '') -replace '-.*$', ''
 
 $installDir = Join-Path $env:LOCALAPPDATA 'OTPKeep'
 $exe = Join-Path $installDir 'otpkeep-app.exe'
@@ -39,6 +41,7 @@ if (-not (Test-Path $uninstaller)) { Fail "the uninstaller was not installed" }
 if (-not (Find-Shortcut)) { Fail "no Start-menu shortcut was made" }
 if (-not (Test-Path $uninstallKey)) { Fail "OTPKeep is not listed in Installed apps" }
 $listed = (Get-ItemProperty $uninstallKey).DisplayVersion
+if (-not ($listed -like "$expected*")) { Fail "Installed apps lists version $listed, expected $expected" }
 Say "installed $listed for the current user in $installDir, with a Start-menu shortcut and an uninstaller"
 
 # Start it on a throwaway data folder and keep it running.

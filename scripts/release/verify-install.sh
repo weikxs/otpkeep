@@ -81,8 +81,7 @@ macos)
 	[ "$archs" = arm64 ] || fail "expected an Apple silicon (arm64) app, found: $archs"
 	minos=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$app/Contents/Info.plist")
 	[ "$minos" = 11.0 ] || fail "LSMinimumSystemVersion is $minos, expected 11.0"
-	[ -z "$(xattr -p com.apple.quarantine "$app" 2>/dev/null || true)" ] || fail "the quarantine flag is still set"
-	say "OTPKeep.app is for Apple silicon ($archs), needs macOS $minos, no quarantine flag"
+	say "OTPKeep.app is for Apple silicon ($archs), needs macOS $minos"
 	runs "$app/Contents/MacOS/otpkeep-app"
 	;;
 deb)

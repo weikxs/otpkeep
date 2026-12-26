@@ -52,7 +52,7 @@ EOF
 parse_args() {
 	version="${OTPKEEP_VERSION:-}"
 	format="${OTPKEEP_FORMAT:-}"
-	install_dir="${OTPKEEP_INSTALL_DIR:-}"
+	install_dir=""
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--version) [ $# -ge 2 ] || fail "--version needs a tag, such as v0.1.0"; version="$2"; shift 2 ;;
@@ -66,15 +66,21 @@ parse_args() {
 		esac
 	done
 	case "$version" in
-	"" | v[0-9]*.[0-9]*.[0-9]*) ;;
-	[0-9]*.[0-9]*.[0-9]*) version="v$version" ;;
-	*) fail "not a release tag: $version (expected something like v0.1.0)" ;;
+	"" | v*) ;;
+	*) version="v$version" ;;
 	esac
+	[ -z "$version" ] || check_tag "$version"
 	case "$format" in
 	"" | deb | rpm | arch) ;;
 	pacman | pkg.tar.zst) format=arch ;;
 	*) fail "unknown format: $format (expected deb, rpm or arch)" ;;
 	esac
+}
+
+# check_tag stops unless $1 is a release tag: vX.Y.Z or vX.Y.Z-rc.N.
+check_tag() {
+	printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' ||
+		fail "not a release tag: $1 (expected something like v0.1.0)"
 }
 
 # apple_silicon is true on an Apple silicon Mac, also when this shell runs under Rosetta (where uname -m
@@ -87,6 +93,7 @@ detect_platform() {
 	case "$(uname -s)" in
 	Darwin)
 		os=darwin
+		[ -n "$install_dir" ] || install_dir="${OTPKEEP_INSTALL_DIR:-}"
 		apple_silicon || fail "OTPKeep for Mac needs Apple silicon (M1 or later); Intel Macs are not supported"
 		[ -z "$format" ] || fail "--format is for Linux; macOS always gets OTPKeep.app"
 		arch=arm64
@@ -98,6 +105,9 @@ detect_platform() {
 		*) fail "OTPKeep for Linux is built for x86_64 only, not $(uname -m)" ;;
 		esac
 		[ -z "$install_dir" ] || fail "--dir is for macOS; Linux packages install where the system puts them"
+		if [ -n "${OTPKEEP_INSTALL_DIR:-}" ]; then
+			say "ignoring OTPKEEP_INSTALL_DIR: it is for macOS; Linux packages install where the system puts them"
+		fi
 		;;
 	*) fail "$(uname -s) is not supported by this script; on Windows, run the -setup.exe from the release page" ;;
 	esac
@@ -174,6 +184,12 @@ latest_version() {
 	esac
 }
 
+# arch_like is true on Arch Linux and distributions based on it, by /etc/os-release (other distributions
+# can have a pacman package without being Arch).
+arch_like() {
+	grep -Eqs '^(ID|ID_LIKE)="?([^"]* )?arch( [^"]*)?"?$' /etc/os-release
+}
+
 # choose_format picks deb, rpm or arch for this Linux, unless --format chose one.
 choose_format() {
 	if ldd --version 2>&1 | grep -qi musl; then
@@ -182,7 +198,7 @@ choose_format() {
 	if [ -n "$format" ]; then return 0; fi
 	if command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1; then
 		format=deb
-	elif command -v pacman >/dev/null 2>&1; then
+	elif arch_like && command -v pacman >/dev/null 2>&1; then
 		format=arch
 	elif command -v rpm >/dev/null 2>&1 &&
 		{ command -v dnf >/dev/null 2>&1 || command -v zypper >/dev/null 2>&1 || command -v yum >/dev/null 2>&1; }; then
@@ -192,10 +208,13 @@ choose_format() {
 	fi
 }
 
+# asset_name prints the package's file name for this system, or several, best first.
 asset_name() {
 	v="${version#v}"
 	if [ "$os" = darwin ]; then
+		# Releases up to 0.2.1 had one disk image for Apple silicon and Intel instead.
 		printf 'otpkeep_%s_darwin_arm64.dmg\n' "$v"
+		printf 'otpkeep_%s_darwin_universal.dmg\n' "$v"
 		return
 	fi
 	case "$format" in
@@ -208,14 +227,24 @@ asset_name() {
 # fetch_and_verify downloads the package and checksums.txt into $tmp and
 # stops unless the package's SHA-256 matches its line in checksums.txt.
 fetch_and_verify() {
-	file=$(asset_name)
-	say "downloading $file ($version)"
-	download "$BASE_URL/download/$version/$file" "$tmp/$file" ||
-		fail "could not download $file; is $version an OTPKeep release with this package?"
 	download "$BASE_URL/download/$version/checksums.txt" "$tmp/checksums.txt" ||
-		fail "could not download checksums.txt for $version"
-	expected=$(awk -v f="$file" '$2 == f || $2 == "*" f { print $1 }' "$tmp/checksums.txt")
-	[ -n "$expected" ] || fail "checksums.txt has no entry for $file"
+		fail "could not download checksums.txt for $version; is it an OTPKeep release?"
+	# The first package for this system that the release lists.
+	file=""
+	expected=""
+	for candidate in $(asset_name); do
+		expected=$(awk -v f="$candidate" '$2 == f || $2 == "*" f { print $1 }' "$tmp/checksums.txt")
+		if [ -n "$expected" ]; then
+			file=$candidate
+			break
+		fi
+	done
+	if [ -z "$file" ]; then
+		[ "$format" != arch ] || fail "OTPKeep $version has no Arch package (they start after 0.2.1); choose a later --version"
+		fail "OTPKeep $version has no package for this system ($(asset_name | head -n 1))"
+	fi
+	say "downloading $file ($version)"
+	download "$BASE_URL/download/$version/$file" "$tmp/$file" || fail "could not download $file"
 	actual=$(cd "$tmp" && $hasher "$file" | awk '{ print $1 }')
 	[ "$expected" = "$actual" ] || fail "checksum mismatch for $file (expected $expected, got $actual); nothing was installed"
 	say "checksum OK"
@@ -301,9 +330,15 @@ check_installed() {
 		say "done. Start it from Launchpad or with: open \"$app\"; it lives in the menu bar"
 		return
 	fi
+	installed="/usr/bin/$APP_BINARY"
+	[ -x "$installed" ] || fail "the package was installed but $installed is missing"
+	say "installed OTPKeep ${version#v} ($format) as $installed"
 	found=$(command -v "$APP_BINARY" 2>/dev/null || true)
-	[ -n "$found" ] || fail "the package was installed but $APP_BINARY is not on PATH"
-	say "installed OTPKeep ${version#v} ($format) as $found"
+	if [ -n "$found" ] && [ "$found" != "$installed" ]; then
+		say "note: $APP_BINARY on your PATH is $found, not the package; an AppImage from an older installer may be"
+		say "left there: remove it, its menu entry (~/.local/share/applications/otpkeep.desktop) and the PATH line"
+		say "marked \"Added by the OTPKeep installer\" in your shell's startup file"
+	fi
 	say "done. Start it from your applications menu or with: $APP_BINARY; it lives in the system tray"
 }
 
@@ -319,6 +354,7 @@ main() {
 	detect_tools
 	[ "$os" = linux ] && choose_format
 	[ -n "$version" ] || version=$(latest_version)
+	check_tag "$version"
 	tmp=$(mktemp -d 2>/dev/null || mktemp -d -t otpkeep)
 	mounted=0
 	trap cleanup EXIT INT TERM

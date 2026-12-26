@@ -196,7 +196,7 @@ nothing else is changed:
 | macOS 11+ on Apple silicon | `OTPKeep.app` into `/Applications` (or `~/Applications`), without the "downloaded from the internet" prompt |
 | Debian, Ubuntu (x86_64) | the `.deb`, with `apt` (asks for `sudo`) |
 | Fedora, RHEL, openSUSE (x86_64) | the `.rpm`, with `dnf`, `zypper` or `yum` (asks for `sudo`) |
-| Arch Linux and its derivatives (x86_64) | the `.pkg.tar.zst`, with `pacman` (asks for `sudo`) |
+| Arch Linux, kept up to date (x86_64) | the `.pkg.tar.zst`, with `pacman` (asks for `sudo`) |
 
 Run it again to upgrade. Options go after `sh -s --`, for example
 `curl -fsSL https://raw.githubusercontent.com/weikxs/otpkeep/main/install.sh | sh -s -- --version v0.1.0`:

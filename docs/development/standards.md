@@ -186,8 +186,7 @@ CI) and review.
   at 70% CPU or more.
 - **Browser tests** (`pnpm e2e`, Playwright) cover the main window, the search panel, the password window and the
   management page in both themes; they pass on macOS and Linux.
-- **Install script:** checked on Ubuntu, Debian, Fedora and Alpine containers (deb, rpm, a tampered package, musl)
-  and, by the release workflow (`packages.yml`), on a real Apple silicon Mac, Ubuntu, and Fedora and Arch Linux
+- **Install script:** checked by the release workflow (`packages.yml`) on a real Apple silicon Mac, Ubuntu, and Fedora and Arch Linux
   containers that install and start every package before it is published; the Windows installer is installed
   silently, started, started again and uninstalled silently on Windows.
 - **Platforms:** every change passes `make check` and the browser tests; CI runs clippy, the tests and the

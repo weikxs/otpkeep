@@ -29,8 +29,18 @@ env:
   TAG: ${{ inputs.tag }}
 
 jobs:
+  # The version and tag reach file names, sed and the Arch PKGBUILD: only exact release forms go on.
+  inputs:
+    name: check the version and tag
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' || { echo "::error::bad version"; exit 1; }
+          [ "$TAG" = "v$VERSION" ] || { echo "::error::the tag is not v<version>"; exit 1; }
+
   build:
     name: build (${{ matrix.name }})
+    needs: inputs
     strategy:
       # Every package reports, so one failure does not hide the others' results.
       fail-fast: false
@@ -86,6 +96,7 @@ jobs:
 
   arch:
     name: build (Arch Linux x86_64 .pkg.tar.zst)
+    needs: inputs
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     timeout-minutes: 90
