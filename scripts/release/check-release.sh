@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks a release tag before anything is built: the tag's version matches every version in the
-# repository, and the release notes .github/release-notes/<tag>.md exist and have no TODO left (as in
-# GitPersona; draft them with scripts/release-notes.sh). Writes version, base and prerelease to
+# repository, and the release notes .github/release-notes/<tag>.md exist and have no TODO left (draft
+# them with scripts/release-notes.sh). Writes version, base and prerelease to
 # $GITHUB_OUTPUT when set.
 #
 # usage: scripts/release/check-release.sh v0.1.0 | v0.1.0-rc.1

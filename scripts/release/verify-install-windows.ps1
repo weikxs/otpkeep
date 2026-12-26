@@ -1,12 +1,17 @@
 # Installs the freshly built Windows installer silently for the current user, checks what it installed, starts
 # the app and checks it keeps running (and that starting it again does not start a second app), then
 # uninstalls it silently and checks it is gone. Used by the release workflow before anything is published. The
-# app runs on a throwaway data folder with an in-memory keystore.
+# app runs on a throwaway data folder. A release build ignores the in-memory keystore switch, so the app may
+# store a data key in Credential Manager: this script runs only on a throwaway GitHub Actions machine.
 #
 # usage: pwsh scripts/release/verify-install-windows.ps1 -Dist <folder with the release files>
 param([Parameter(Mandatory = $true)][string]$Dist)
 
 $ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true') {
+    Write-Host 'verify-install: runs only on a throwaway GitHub Actions machine: it installs the app and may write to Credential Manager'
+    exit 2
+}
 $RunSeconds = 15
 $SecondStartSeconds = 20
 $UninstallSeconds = 60
@@ -40,7 +45,6 @@ Say "installed $listed for the current user in $installDir, with a Start-menu sh
 $data = Join-Path ([System.IO.Path]::GetTempPath()) ("otpkeep-verify-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $data | Out-Null
 $env:OTPKEEP_DATA_DIR = $data
-$env:OTPKEEP_KEYSTORE = 'memory'
 $app = Start-Process -FilePath $exe -PassThru
 Start-Sleep -Seconds $RunSeconds
 if ($app.HasExited) { Fail "the app exited within ${RunSeconds}s with $($app.ExitCode)" }

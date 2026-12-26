@@ -1,11 +1,19 @@
 #!/bin/sh
 # Installs freshly built packages with the real install.sh, from a local stand-in for the GitHub release,
 # then starts the installed app and checks it keeps running. Used by the release workflow on each build
-# machine or container before anything is published. The app runs on a throwaway data folder with an
-# in-memory keystore. The Windows installer is checked by verify-install-windows.ps1.
+# machine or container before anything is published. The app runs on a throwaway data folder. A release build
+# ignores the in-memory keystore switch, so the app may store a data key in the system keystore: this script
+# runs only on a throwaway GitHub Actions machine, never on a computer someone uses (it also installs system
+# packages). The Windows installer is checked by verify-install-windows.ps1.
 #
 # usage: scripts/release/verify-install.sh <tag> <folder with the release files> macos|deb|rpm|arch
 set -eu
+
+if [ "${GITHUB_ACTIONS:-}" != true ]; then
+	echo "verify-install: runs only on a throwaway GitHub Actions machine: it installs system packages and" >&2
+	echo "verify-install: the installed app may write to this computer's keystore" >&2
+	exit 2
+fi
 
 tag=${1:?usage: verify-install.sh <tag> <dist> <mode>}
 dist=${2:?dist}
@@ -41,7 +49,7 @@ export OTPKEEP_BASE_URL="http://127.0.0.1:$PORT"
 
 # runs keeps the app running for RUN_SECONDS; it must not exit before.
 runs() {
-	export OTPKEEP_DATA_DIR="$work/data" OTPKEEP_KEYSTORE=memory
+	export OTPKEEP_DATA_DIR="$work/data"
 	mkdir -p "$OTPKEEP_DATA_DIR"
 	"$@" >"$work/app.log" 2>&1 &
 	app=$!

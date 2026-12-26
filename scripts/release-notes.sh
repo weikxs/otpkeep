@@ -117,32 +117,36 @@ cat <<EOF
 
 ## Install
 
-- Script (macOS and Linux, fully automatic): \`curl -fsSL https://raw.githubusercontent.com/weikxs/otpkeep/main/install.sh | sh\`
+- Script (macOS and Linux, fully automatic; on Windows, run the setup file below): \`curl -fsSL https://raw.githubusercontent.com/weikxs/otpkeep/main/install.sh | sh\`
 - Homebrew (macOS): \`brew install --cask weikxs/tap/otpkeep\`, or \`brew upgrade --cask otpkeep\`
 - A package below; check it against \`checksums.txt\`
 
 | File | Platform |
 |---|---|
-| \`otpkeep_${files}_darwin_universal.dmg\` | macOS, Apple silicon and Intel |
-| \`otpkeep_${files}_linux_amd64.deb\` / \`_arm64.deb\` | Debian, Ubuntu, Raspberry Pi OS (x86_64 / arm64) |
+| \`otpkeep_${files}_darwin_arm64.dmg\` | macOS 11 or newer, Apple silicon |
+| \`otpkeep_${files}_windows_amd64-setup.exe\` | Windows 10 and 11 (x86_64), installs for the current user |
+| \`otpkeep_${files}_linux_amd64.deb\` | Debian, Ubuntu (x86_64) |
 | \`otpkeep_${files}_linux_amd64.rpm\` | Fedora, RHEL, openSUSE (x86_64) |
-| \`otpkeep_${files}_linux_amd64.AppImage\` / \`_arm64.AppImage\` | Any Linux with glibc (x86_64 / arm64) |
+| \`otpkeep_${files}_linux_amd64.pkg.tar.zst\` | Arch Linux (x86_64), install with \`pacman -U\` |
 
-Then open OTPKeep — it appears in the menu bar (macOS) or the system tray (Linux) — and add your first account.
+Then open OTPKeep — it appears in the menu bar (macOS), the notification area (Windows) or the system tray
+(Linux) — and add your first account.
 
 ## Compatibility
 
-- macOS 11 (Big Sur) or newer on Apple silicon and Intel.
-- Linux with glibc on x86_64 and arm64: Ubuntu 22.04+, Debian 12+, Fedora 38+ and their relatives; other
-  distributions through the AppImage. Typing codes works on X11, not on Wayland.
+- macOS 11 (Big Sur) or newer on Apple silicon; Intel Macs are not supported.
+- Windows 10 and 11 on x86_64.
+- Linux with glibc on x86_64: Ubuntu 22.04+, Debian 12+, Fedora 38+, Arch Linux and their relatives. Typing
+  codes works on X11, not on Wayland.
 - English and Simplified Chinese; other system languages show English.
-- Windows, Android and iOS are planned.
+- Android and iOS are planned.
 
 ## Notes
 
 - The macOS app is not signed or notarized by Apple; Homebrew and the install script remove the quarantine flag. By
   hand: **Open Anyway** in System Settings → Privacy & Security. See
   [SECURITY.md]($repo/blob/$tag/SECURITY.md#release-packages-and-macos).
+- The Windows installer is not signed; Windows SmartScreen may warn on first start: **More info** → **Run anyway**.
 EOF
 if [ -n "$previous" ]; then
 	printf -- '- **Full changelog:** [v%s...%s](%s/compare/v%s...%s) · [CHANGELOG.md](%s/blob/%s/CHANGELOG.md)\n' \
