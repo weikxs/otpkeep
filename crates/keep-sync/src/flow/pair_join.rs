@@ -143,6 +143,12 @@ pub async fn join_pair<D: Future<Output = Option<JoinMode>>>(
     if let Err(outcome) = wait_for_agreed(&mut channel, confirm_wait).await {
         return outcome;
     }
+    // From here on the opener only sends data: bound silence and the whole session, as the sync joiner does,
+    // so a stalled opener cannot keep this device waiting.
+    channel.set_idle_timeout(Some(Duration::from_millis(timers.data_idle_ms)));
+    channel.set_deadline(Some(
+        tokio::time::Instant::now() + Duration::from_millis(timers.session_max_ms),
+    ));
     let group = match receive_group(&mut channel).await {
         Ok(group) => group,
         Err(SessionError::Stopped(code)) => return JoinPairOutcome::Stopped(code),
@@ -165,7 +171,6 @@ pub async fn join_pair<D: Future<Output = Option<JoinMode>>>(
     let Ok(joined) = join_group(doc, &identity, &group, &hello.lan_name, replaced, now_ms()) else {
         return stop(&mut channel, ErrorCode::OtherGroup).await;
     };
-    channel.set_idle_timeout(Some(Duration::from_millis(timers.data_idle_ms)));
     match exchange_as_joiner(
         &mut channel,
         &joined,

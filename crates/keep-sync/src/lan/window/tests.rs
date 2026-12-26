@@ -1,6 +1,6 @@
 use super::{
     Accept, CODE_ATTEMPTS, CloseReason, DATA_IDLE_MS, HANDSHAKE_MS, LanWindow, PAIR_CONFIRM_MS,
-    SESSION_MAX_MS, SYNC_ALLOW_MS, WINDOW_MAX_CONNECTIONS, WINDOW_WAIT_DEFAULT_MS, WindowError,
+    SESSION_MAX_MS, SYNC_ALLOW_MS, Timers, WINDOW_MAX_CONNECTIONS, WINDOW_WAIT_DEFAULT_MS,
     WindowKind, WindowStatus,
 };
 
@@ -8,7 +8,7 @@ const T0: u64 = 1_000_000;
 const S: u64 = 1_000;
 
 fn open(kind: WindowKind) -> LanWindow {
-    LanWindow::open(kind, WINDOW_WAIT_DEFAULT_MS, T0).unwrap()
+    LanWindow::with_timers(kind, WINDOW_WAIT_DEFAULT_MS, T0, Timers::default())
 }
 
 fn handle(window: &mut LanWindow, now: u64) -> super::ConnectionId {
@@ -16,20 +16,6 @@ fn handle(window: &mut LanWindow, now: u64) -> super::ConnectionId {
         Accept::Handle(id) => id,
         other => panic!("expected to handle the connection, got {other:?}"),
     }
-}
-
-#[test]
-fn the_wait_time_must_be_between_one_and_five_minutes() {
-    assert!(LanWindow::open(WindowKind::Sync, 60 * S, T0).is_ok());
-    assert!(LanWindow::open(WindowKind::Sync, 300 * S, T0).is_ok());
-    assert_eq!(
-        LanWindow::open(WindowKind::Sync, 59 * S, T0).err(),
-        Some(WindowError::BadWait)
-    );
-    assert_eq!(
-        LanWindow::open(WindowKind::Sync, 301 * S, T0).err(),
-        Some(WindowError::BadWait)
-    );
 }
 
 #[test]

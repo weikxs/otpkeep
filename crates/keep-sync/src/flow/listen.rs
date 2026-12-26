@@ -9,6 +9,8 @@ use tokio::task::JoinHandle;
 use crate::lan::interfaces::{Eligible, peer_is_on_link};
 
 const QUEUE: usize = 16;
+/// The pause after a failed accept (out of file descriptors, say), so the loop does not spin.
+const ACCEPT_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Why listening failed.
 #[derive(Debug, thiserror::Error)]
@@ -97,6 +99,7 @@ fn socket(addr: &Eligible, port: u16) -> SocketAddr {
 async fn accept_loop(listener: TcpListener, local: Eligible, sender: mpsc::Sender<Incoming>) {
     loop {
         let Ok((stream, peer)) = listener.accept().await else {
+            tokio::time::sleep(ACCEPT_BACKOFF).await;
             continue;
         };
         let scope = match peer {

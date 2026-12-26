@@ -178,3 +178,14 @@ fn every_backup_is_encrypted_differently() {
         write_backup(&entries, "pw", quick()).unwrap()
     );
 }
+
+#[test]
+fn a_backup_with_a_secret_longer_than_otpkeep_keeps_is_refused() {
+    let doc = vault_with_two_entries();
+    let mut long = doc.entries[0].clone();
+    long.key.value.secret =
+        SecretKey::from_bytes(vec![3; keep_passcode::MAX_SECRET_BYTES + 1]).unwrap();
+    let bytes = write_backup(&[&long, &doc.entries[1]], "pw", quick()).unwrap();
+
+    assert_eq!(read_backup(&bytes, "pw").err(), Some(BackupError::Damaged));
+}

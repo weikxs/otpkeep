@@ -53,7 +53,8 @@ impl Shared {
     }
 }
 
-/// Runs `args` as a device in `dir`, answering prompts with `answer`, writing output to `out`.
+/// Runs `args` as a device in `dir`, answering prompts with `answer`. Progress and errors (standard error) go to
+/// `out`, which another thread may read while the command runs; the result (standard output) is returned.
 fn device(
     dir: &Path,
     keystore: &MemoryKeystore,
@@ -65,7 +66,7 @@ fn device(
 ) -> Outcome {
     let args: Vec<String> = args.iter().map(ToString::to_string).collect();
     let mut input: &[u8] = b"";
-    let mut err = Vec::new();
+    let mut result = Vec::new();
     let mut context = Context {
         data_dir: Some(dir.to_path_buf()),
         keystore,
@@ -77,12 +78,12 @@ fn device(
         lock_wait: WAIT,
         network: Network::Loopback(directory.clone()),
     };
-    let mut writer = out.clone();
-    let code = run(&args, &mut context, &mut writer, &mut err);
+    let mut progress = out.clone();
+    let code = run(&args, &mut context, &mut result, &mut progress);
     Outcome {
         code,
-        out: out.text(),
-        err: String::from_utf8(err).unwrap(),
+        out: String::from_utf8(result).unwrap(),
+        err: out.text(),
     }
 }
 
@@ -183,9 +184,9 @@ fn two_devices_pair_and_then_sync_from_the_command_line() {
     assert_eq!(opened.code, EXIT_OK, "{}{}", opened.out, opened.err);
     assert_eq!(joined.code, EXIT_OK, "{}{}", joined.out, joined.err);
     assert!(
-        opened.out.contains("Started a new sync group"),
+        opened.err.contains("Started a new sync group"),
         "{}",
-        opened.out
+        opened.err
     );
     assert_eq!(phone.list().len(), 4, "the phone has the Mac's entries");
     let devices = super::cli(Some(mac.dir.path()), &mac.keystore, &["devices"], "");
@@ -219,6 +220,7 @@ fn two_devices_pair_and_then_sync_from_the_command_line() {
 
     assert_eq!(opened.code, EXIT_OK, "{}{}", opened.out, opened.err);
     assert_eq!(joined.code, EXIT_OK, "{}{}", joined.out, joined.err);
+    // The result names the peer, whose name the group has confirmed.
     assert!(
         joined.out.contains("\"Study Mac\" (") && !joined.out.contains("not confirmed"),
         "{}",
@@ -413,10 +415,16 @@ fn an_invite_given_on_the_command_line_still_works_but_is_warned_about() {
     );
 
     assert_ne!(result.code, EXIT_OK);
+    // The warning goes to standard error, so it never mixes with a result on standard output.
     assert!(
-        result.out.contains("Warning") && result.out.contains("--invite -"),
+        result.err.contains("Warning") && result.err.contains("--invite -"),
         "{}",
-        result.out
+        result.err
     );
-    assert!(!result.err.is_empty(), "the invite was read and refused");
+    assert!(!result.out.contains("Warning"), "{}", result.out);
+    assert!(
+        result.err.lines().count() >= 2,
+        "the invite was read and refused: {}",
+        result.err
+    );
 }

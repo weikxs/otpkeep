@@ -4,6 +4,7 @@
 //! same format as the vault. It holds the chosen entries only: no sync group, device identity, history or
 //! settings. Reading it returns import candidates, so restoring goes through the import preview.
 
+use keep_passcode::MAX_SECRET_BYTES;
 use keep_vault::master::{MasterError, derive_data_key};
 use keep_vault::sealed::{
     FileKind, KdfParams, KeySource, OpenError, SEALED_FORMAT, SealedHeader, open, read_header, seal,
@@ -100,6 +101,15 @@ pub fn read_backup(bytes: &[u8], password: &str) -> Result<Vec<Candidate>, Backu
         _ => BackupError::Damaged,
     })?;
     let doc = decode_vault(&plaintext).map_err(|_| BackupError::Damaged)?;
+    // OTPKeep never stores a longer secret, so a backup with one was not written by it: refuse it as damaged
+    // rather than import a secret other import paths would refuse.
+    if doc
+        .entries
+        .iter()
+        .any(|e| e.key.value.secret.expose().len() > MAX_SECRET_BYTES)
+    {
+        return Err(BackupError::Damaged);
+    }
     Ok(candidates(&doc.entries))
 }
 

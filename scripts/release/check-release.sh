@@ -41,7 +41,6 @@ echo "check-release: $tag OK (version $base, prerelease $prerelease)"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
 	{
 		echo "version=$version"
-		echo "base=$base"
 		echo "prerelease=$prerelease"
 	} >>"$GITHUB_OUTPUT"
 fi

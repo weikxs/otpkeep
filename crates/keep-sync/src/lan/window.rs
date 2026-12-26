@@ -8,10 +8,6 @@
 
 /// Default `WINDOW_WAIT` (design/10-reference.md §2).
 pub const WINDOW_WAIT_DEFAULT_MS: u64 = 2 * 60 * 1000;
-/// Shortest `WINDOW_WAIT` a user may choose.
-pub const WINDOW_WAIT_MIN_MS: u64 = 60 * 1000;
-/// Longest `WINDOW_WAIT` a user may choose.
-pub const WINDOW_WAIT_MAX_MS: u64 = 5 * 60 * 1000;
 /// `HANDSHAKE`: from accepting a connection to a verified code.
 pub const HANDSHAKE_MS: u64 = 10 * 1000;
 /// `PAIR_CONFIRM`: from a verified pairing code until both people confirm the check code.
@@ -67,14 +63,6 @@ pub enum WindowKind {
     Pair,
     /// Syncing with a member.
     Sync,
-}
-
-/// Why a window could not be opened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum WindowError {
-    /// The wait time is outside one to five minutes.
-    #[error("the window time must be between one and five minutes")]
-    BadWait,
 }
 
 /// Why a window closed.
@@ -144,20 +132,9 @@ pub struct LanWindow {
 }
 
 impl LanWindow {
-    /// Opens a window at `now_ms` that waits `wait_ms` for a connection to get the code right.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WindowError::BadWait`] for a wait outside one to five minutes.
-    #[cfg(test)]
-    pub fn open(kind: WindowKind, wait_ms: u64, now_ms: u64) -> Result<Self, WindowError> {
-        if !(WINDOW_WAIT_MIN_MS..=WINDOW_WAIT_MAX_MS).contains(&wait_ms) {
-            return Err(WindowError::BadWait);
-        }
-        Ok(Self::with_timers(kind, wait_ms, now_ms, Timers::default()))
-    }
-
-    /// A window with other timers and any wait, for tests of the network layer.
+    /// Opens a window at `now_ms` that waits `wait_ms` for a connection to get the code right, with
+    /// `timers` (normally [`Timers::default`]). The apps keep the wait to one to five minutes; tests use
+    /// shorter waits and timers.
     #[must_use]
     pub fn with_timers(kind: WindowKind, wait_ms: u64, now_ms: u64, timers: Timers) -> Self {
         Self {

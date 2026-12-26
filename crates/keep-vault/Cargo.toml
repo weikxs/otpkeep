@@ -8,8 +8,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-argon2 = "0.6"
-chacha20poly1305 = "0.11"
+# zeroize: wipe the Argon2 work memory and the cipher's key copy when they are dropped.
+argon2 = { version = "0.6", features = ["zeroize"] }
+chacha20poly1305 = { version = "0.11", features = ["zeroize"] }
 blake3 = "1.8"
 ciborium = "0.2"
 getrandom = "0.4"

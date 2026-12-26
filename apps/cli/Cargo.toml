@@ -13,7 +13,6 @@ path = "src/main.rs"
 
 [dependencies]
 keep-find = { path = "../../crates/keep-find" }
-keep-keyuri = { path = "../../crates/keep-keyuri" }
 keep-passcode = { path = "../../crates/keep-passcode" }
 keep-platform = { path = "../../crates/keep-platform" }
 keep-transfer = { path = "../../crates/keep-transfer" }
@@ -27,6 +26,7 @@ qrcode = { version = "0.14", default-features = false }
 keep-link = { path = "../../crates/keep-link" }
 
 [dev-dependencies]
+keep-keyuri = { path = "../../crates/keep-keyuri" }
 tempfile = "3.27"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }

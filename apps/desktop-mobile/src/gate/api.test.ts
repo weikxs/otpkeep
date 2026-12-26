@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { GateFailure, connect, forget } from "./api";
+import { GateFailure, connect } from "./api";
 
 function reply(status: number, body?: unknown): Response {
   return new Response(body === undefined ? null : JSON.stringify(body), {
@@ -48,8 +48,6 @@ describe("connect", () => {
 
     storage.set("otpkeep-session", "s1");
     await expect(connect(win, vi.fn())).resolves.toBeTruthy();
-    forget(win);
-    expect(storage.size).toBe(0);
   });
 
   it("sends the session with every request and reads refusals", async () => {

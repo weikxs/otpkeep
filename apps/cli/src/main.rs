@@ -9,7 +9,7 @@ use keep_platform::{
 };
 use keep_vault::master::new_kdf_params;
 use keep_vault::sealed::KdfParams;
-use otpkeep_cli::{Context, LOCK_WAIT, Prompt, run};
+use otpkeep_cli::{Context, LOCK_WAIT, Prompt, printable, run};
 use zeroize::Zeroizing;
 
 fn now_ms() -> u64 {
@@ -49,7 +49,7 @@ fn new_password(label: &str) -> Option<String> {
 
 /// Reads a line from the terminal itself, since standard input may be in use.
 fn answer(question: &str) -> Option<String> {
-    let _ = write!(stderr(), "{question}");
+    let _ = write!(stderr(), "{}", printable(question));
     let _ = stderr().flush();
     #[cfg(unix)]
     {
