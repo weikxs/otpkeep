@@ -1,10 +1,13 @@
 name: Release
 
-# A tag vX.Y.Z publishes a release; vX.Y.Z-rc.N publishes a pre-release for testing. Nothing else runs this
-# workflow: pushing commits or branches never does, and ci.yml only runs for main and pull requests.
+# A tag vX.Y.Z publishes a release; vX.Y.Z-rc.N publishes a pre-release for testing. Started by hand (Actions >
+# Release > Run workflow) it is a dry run for the version in the repository: every check, the five packages
+# and their install checks, and nothing is published (no GitHub release, no Homebrew cask). Pushing commits or
+# branches never runs it, and ci.yml only runs for pull requests.
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,21 +27,30 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
       prerelease: ${{ steps.check.outputs.prerelease }}
+      tag: ${{ steps.check.outputs.tag }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The release page is .github/release-notes/<tag>.md, written by a person from TEMPLATE.md; never
       # commit messages, hashes or emails. The check stops here when it is missing or has TODOs.
       - id: check
-        run: scripts/release/check-release.sh "$GITHUB_REF_NAME"
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            scripts/release/check-release.sh "$GITHUB_REF_NAME"
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+            echo "dry run for $version from $GITHUB_REF_NAME: nothing is published"
+            { echo "version=$version"; echo "prerelease=false"; echo "tag=v$version"; } >> "$GITHUB_OUTPUT"
+          fi
 
   check:
     name: every check and test
     needs: prepare
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-deny,cargo-audit,cargo-llvm-cov
       - name: make check
@@ -47,107 +59,25 @@ jobs:
         working-directory: ${{ env.UI_DIR }}
         run: pnpm e2e
 
-  build:
-    name: build (${{ matrix.name }})
+  # The five packages, their size and their install-and-start checks (packages.yml).
+  packages:
+    name: packages
     needs: [prepare, check]
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - name: macOS universal
-            runner: macos-latest
-            os: darwin
-            arch: universal
-            target: universal-apple-darwin
-            bundles: dmg
-            kinds: dmg
-          - name: Linux x86_64
-            runner: ubuntu-22.04
-            os: linux
-            arch: amd64
-            target: ""
-            bundles: deb,rpm,appimage
-            kinds: deb rpm appimage
-          - name: Linux arm64
-            runner: ubuntu-22.04-arm
-            os: linux
-            arch: arm64
-            target: ""
-            bundles: deb,appimage
-            kinds: deb appimage
-    runs-on: ${{ matrix.runner }}
-    env:
-      # linuxdeploy is itself an AppImage; this lets it run without FUSE.
-      APPIMAGE_EXTRACT_AND_RUN: "1"
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
-      - name: Rust targets for the universal macOS app
-        if: matrix.os == 'darwin'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - name: Build the packages
-        working-directory: ${{ env.UI_DIR }}
-        shell: bash
-        run: |
-          if [ -n "${{ matrix.target }}" ]; then
-            pnpm tauri build --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}"
-          else
-            pnpm tauri build --bundles "${{ matrix.bundles }}"
-          fi
-      - name: Name them as released
-        run: scripts/release/rename-bundles.sh "${{ needs.prepare.outputs.version }}" "${{ matrix.os }}" "${{ matrix.arch }}" dist ${{ matrix.kinds }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: packages-${{ matrix.os }}-${{ matrix.arch }}
-          path: dist/*
-          if-no-files-found: error
-
-  verify:
-    name: install and start (${{ matrix.name }})
-    needs: [prepare, build]
-    strategy:
-      # Every machine reports, so one failure does not hide the others' results.
-      fail-fast: false
-      matrix:
-        include:
-          - name: macOS
-            runner: macos-latest
-            artifact: packages-darwin-universal
-            modes: macos
-          - name: Linux x86_64
-            runner: ubuntu-22.04
-            artifact: packages-linux-amd64
-            modes: deb appimage
-          - name: Linux arm64
-            runner: ubuntu-22.04-arm
-            artifact: packages-linux-arm64
-            modes: deb appimage
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: ${{ matrix.artifact }}
-          path: dist
-      - name: A display for the app on Linux
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y xvfb dbus-x11 libfuse2
-      - name: Install with install.sh and start the app
-        shell: bash
-        run: |
-          for mode in ${{ matrix.modes }}; do
-            scripts/release/verify-install.sh "$GITHUB_REF_NAME" dist "$mode"
-          done
+    uses: ./.github/workflows/packages.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      tag: ${{ needs.prepare.outputs.tag }}
 
   release:
     name: publish the GitHub release
-    needs: [prepare, verify]
+    if: github.event_name == 'push'
+    needs: [prepare, packages]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: packages-*
           path: dist
@@ -158,43 +88,53 @@ jobs:
           sha256sum otpkeep_* > checksums.txt
           cat checksums.txt
           set -- otpkeep_*
-          test "$#" -eq 6 || { echo "expected 6 packages, found $#: $*"; exit 1; }
+          test "$#" -eq 5 || { echo "expected 5 packages, found $#: $*"; exit 1; }
       - name: Create the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           flags=""
-          if [ "${{ needs.prepare.outputs.prerelease }}" = true ]; then flags="--prerelease"; else flags="--latest"; fi
+          if [ "$PRERELEASE" = true ]; then flags="--prerelease"; else flags="--latest"; fi
           # shellcheck disable=SC2086
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag $flags \
             --title "OTPKeep $GITHUB_REF_NAME" --notes-file ".github/release-notes/$GITHUB_REF_NAME.md"
 
   homebrew:
     name: update the Homebrew cask
+    if: github.event_name == 'push'
     needs: [prepare, release]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: packages-darwin-universal
+          name: packages-darwin
           path: dist
       - name: Write the cask
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          version="${{ needs.prepare.outputs.version }}"
-          scripts/release/homebrew-cask.sh "$version" "dist/otpkeep_${version}_darwin_universal.dmg" > "$RUNNER_TEMP/otpkeep.rb"
+          version="$VERSION"
+          scripts/release/homebrew-cask.sh "$version" "dist/otpkeep_${version}_darwin_arm64.dmg" > "$RUNNER_TEMP/otpkeep.rb"
           cat "$RUNNER_TEMP/otpkeep.rb"
       - name: Push it to weikxs/homebrew-tap
         env:
           TAP_KEY: ${{ secrets.HOMEBREW_TAP_SSH_KEY }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          # GitHub's published SSH host key (api.github.com/meta), so the push cannot go to another host.
+          GITHUB_HOST_KEY: github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
         run: |
           # A pre-release goes to the rc/otpkeep branch, so the key and the cask are tried before a
           # release without anyone installing it; a release goes to main.
-          if [ "${{ needs.prepare.outputs.prerelease }}" = true ]; then branch=rc/otpkeep; else branch=main; fi
+          if [ "$PRERELEASE" = true ]; then branch=rc/otpkeep; else branch=main; fi
           key="$RUNNER_TEMP/tap_key"
-          printf '%s\n' "$TAP_KEY" > "$key"
-          chmod 600 "$key"
-          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          hosts="$RUNNER_TEMP/known_hosts"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$TAP_KEY" > "$key")
+          printf '%s\n' "$GITHUB_HOST_KEY" > "$hosts"
+          export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o UserKnownHostsFile=$hosts -o StrictHostKeyChecking=yes"
           git clone --depth 1 git@github.com:weikxs/homebrew-tap.git "$RUNNER_TEMP/tap"
           cd "$RUNNER_TEMP/tap"
           git config user.name "Weikxs"
@@ -204,6 +144,5 @@ jobs:
           cp "$RUNNER_TEMP/otpkeep.rb" Casks/otpkeep.rb
           git add Casks/otpkeep.rb
           if git diff --cached --quiet; then echo "the cask is already up to date"; exit 0; fi
-          git commit -m "otpkeep ${{ needs.prepare.outputs.version }}"
+          git commit -m "otpkeep $VERSION"
           if [ "$branch" = main ]; then git push origin main; else git push --force origin "$branch"; fi
-          rm -f "$key"

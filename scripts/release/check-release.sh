@@ -1,7 +1,7 @@
 #!/bin/sh
 # Checks a release tag before anything is built: the tag's version matches every version in the
-# repository, and the release notes .github/release-notes/<tag>.md exist and have no TODO left (as in
-# GitPersona; draft them with scripts/release-notes.sh). Writes version, base and prerelease to
+# repository, and the release notes .github/release-notes/<tag>.md exist and have no TODO left (draft
+# them with scripts/release-notes.sh). Writes version, base and prerelease to
 # $GITHUB_OUTPUT when set.
 #
 # usage: scripts/release/check-release.sh v0.1.0 | v0.1.0-rc.1
@@ -14,10 +14,12 @@ fail() {
 }
 
 version=${tag#v}
+# The whole tag, strictly: it reaches file names, sed and the Arch PKGBUILD.
+printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' ||
+	fail "$tag is not a release tag (vX.Y.Z or vX.Y.Z-rc.N)"
 case "$tag" in
-v[0-9]*.[0-9]*.[0-9]*-rc.[0-9]*) prerelease=true ;;
-v[0-9]*.[0-9]*.[0-9]*) prerelease=false ;;
-*) fail "$tag is not a release tag (vX.Y.Z or vX.Y.Z-rc.N)" ;;
+*-rc.*) prerelease=true ;;
+*) prerelease=false ;;
 esac
 base=${version%%-*}
 printf '%s\n' "$base" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || fail "$tag is not a release tag (vX.Y.Z or vX.Y.Z-rc.N)"
