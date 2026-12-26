@@ -109,15 +109,6 @@ function load(win: Window): string | null {
   }
 }
 
-/** Forgets this tab's session. */
-export function forget(win: Window): void {
-  try {
-    win.sessionStorage.removeItem(SESSION_KEY);
-  } catch {
-    // Nothing stored.
-  }
-}
-
 async function readJson(reply: Response): Promise<unknown> {
   try {
     return await reply.json();
