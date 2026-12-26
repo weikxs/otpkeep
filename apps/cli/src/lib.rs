@@ -105,7 +105,7 @@ Options for every vault command:
   --json             Print {\"ok\": …, \"data\" | \"error\": …}
   --password-stdin   Read the master password from the first line of standard input
 
-Exit codes: 0 ok, 2 no match, 3 several matches, 4 locked, 5 wrong or missing password, 6 data busy,
+Exit codes: 0 ok, 2 no match, 3 several matches, 5 wrong or missing password, 6 data busy,
 7 data cannot be opened, 8 read-only, 9 cancelled, 10 invalid input, 11 not synced,
 12 the running app does not allow scripts, 64 usage. See docs/scripting.md.
 ";
@@ -239,7 +239,8 @@ pub fn run(
             options,
             export::export(context, format, &out, &transfer, options),
         ),
-        Command::Lan { action, options } => (options, run_lan(context, action, options, out)),
+        // Progress (searching, check codes, the QR code) goes to `err`, so `out` holds only the result.
+        Command::Lan { action, options } => (options, run_lan(context, action, options, err)),
     };
     report(options, result, out, err)
 }
@@ -302,6 +303,26 @@ fn run_lan(
     }
 }
 
+/// `text` with what a terminal would act on rather than show replaced by `�`: control characters other than
+/// line feed and tab (escape sequences that move the cursor, rewrite the screen, set the title or the clipboard)
+/// and the bidirectional overrides that reorder what is shown. Names come from imported files, links and
+/// pictures, so they may carry such characters; JSON output escapes them already.
+#[must_use]
+pub fn printable(text: &str) -> std::borrow::Cow<'_, str> {
+    let hidden = |c: char| {
+        (c.is_control() && c != '\n' && c != '\t')
+            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    if text.chars().any(hidden) {
+        text.chars()
+            .map(|c| if hidden(c) { '\u{fffd}' } else { c })
+            .collect::<String>()
+            .into()
+    } else {
+        text.into()
+    }
+}
+
 fn report(
     options: Options,
     result: Result<commands::Printed, CliError>,
@@ -310,12 +331,12 @@ fn report(
 ) -> u8 {
     if let Ok(printed) = &result {
         for note in &printed.notes {
-            let _ = writeln!(err, "{NAME}: {note}");
+            let _ = writeln!(err, "{NAME}: {}", printable(note));
         }
     }
     match (result, options.json) {
         (Ok(printed), false) => {
-            let _ = out.write_all(printed.text.as_bytes());
+            let _ = out.write_all(printable(&printed.text).as_bytes());
             EXIT_OK
         }
         (Ok(printed), true) => {
@@ -323,9 +344,9 @@ fn report(
             EXIT_OK
         }
         (Err(error), false) => {
-            let _ = writeln!(err, "{NAME}: {}", error.message);
+            let _ = writeln!(err, "{NAME}: {}", printable(&error.message));
             for candidate in &error.candidates {
-                let _ = writeln!(err, "  {candidate}");
+                let _ = writeln!(err, "  {}", printable(candidate));
             }
             error.exit
         }

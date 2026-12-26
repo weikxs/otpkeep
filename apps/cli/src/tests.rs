@@ -461,3 +461,17 @@ mod lan;
 
 #[cfg(unix)]
 mod app;
+
+#[test]
+fn names_cannot_drive_the_terminal() {
+    // An imported name with a screen-clearing escape, an OSC 52 clipboard write and a right-to-left override.
+    let name = "Bank\u{1b}[2J\u{1b}]52;c;ZXZpbA==\u{7}\u{202e}moc.knab";
+    let shown = super::printable(name);
+    assert!(!shown.chars().any(|c| c.is_control() || c == '\u{202e}'));
+    assert!(shown.starts_with("Bank\u{fffd}[2J"));
+    assert_eq!(super::printable("a\tb\nc"), "a\tb\nc");
+    assert!(matches!(
+        super::printable("plain"),
+        std::borrow::Cow::Borrowed("plain")
+    ));
+}
