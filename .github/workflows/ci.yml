@@ -1,10 +1,10 @@
 name: CI
 
-# Two jobs per pull request. `check`, on Linux: privacy, format, dependency policy and
+# Per pull request: `check`, on Linux: privacy, format, dependency policy and
 # advisories (Rust, UI and vendored crates), clippy, the tests with coverage, the performance gates, and the
 # interface's type check, component and browser tests, one after another. `windows`: clippy, the tests and
-# the installer build on Windows. A change to documentation
-# alone finishes in seconds without running them; a draft runs nothing.
+# the installer build on Windows, only when the pull request touches code it builds (see `changes`).
+# A change to documentation alone finishes in seconds without running them; a draft runs nothing.
 # Merging to main starts nothing, since the pull request was already tested.
 # macOS, the iOS and Android builds, the installer size and
 # fuzzing are in full.yml, started by hand before a release; the release workflow runs every check
@@ -78,15 +78,15 @@ jobs:
         working-directory: ${{ env.UI_DIR }}
         run: pnpm e2e
 
-  # The Windows app: clippy and the Rust tests on Windows, then the release build and its NSIS installer,
-  # kept for a week so it can be tried on a real machine. Not required by the branch rules.
-  windows:
+  # Whether this pull request needs the Windows job, in seconds on Linux: the apps, the crates, the
+  # vendored crates, the workspace files, the toolchain, the setup action and this workflow. Fuzzing,
+  # scripts, Linux and macOS packaging, other workflows and docs do not start a Windows runner.
+  changes:
     if: ${{ !github.event.pull_request.draft }}
-    runs-on: windows-latest
-    timeout-minutes: 90
-    defaults:
-      run:
-        shell: bash
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ steps.diff.outputs.windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,23 +98,36 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           files=$(git diff --name-only "$BASE"...HEAD)
-          docs='\.md$|^docs/|^LICENSE|^\.github/(ISSUE_TEMPLATE|release-notes)/|^\.github/(CODEOWNERS|pull_request_template\.md)$'
-          if printf '%s\n' "$files" | grep -Ev "$docs" | grep -q .; then code=true; else code=false; fi
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-      - if: steps.diff.outputs.code == 'true'
-        uses: ./.github/actions/setup
+          code='^apps/|^crates/|^vendor/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^clippy\.toml$|^\.github/actions/|^\.github/workflows/ci\.yml$'
+          docs='\.md$'
+          if printf '%s\n' "$files" | grep -Ev "$docs" | grep -Eq "$code"; then windows=true; else windows=false; fi
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+  # The Windows app: clippy and the Rust tests on Windows, then the release build and its NSIS installer,
+  # kept for a week so it can be tried on a real machine. Not required by the branch rules.
+  windows:
+    needs: changes
+    if: ${{ needs.changes.outputs.windows == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
       - name: Clippy
-        if: steps.diff.outputs.code == 'true'
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
-        if: steps.diff.outputs.code == 'true'
         run: cargo test --workspace --no-fail-fast
       - name: Build the app and its installer
-        if: steps.diff.outputs.code == 'true'
         working-directory: ${{ env.UI_DIR }}
         run: pnpm tauri build --bundles nsis --ci
-      - if: steps.diff.outputs.code == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-installer
           path: target/release/bundle/nsis/*-setup.exe
