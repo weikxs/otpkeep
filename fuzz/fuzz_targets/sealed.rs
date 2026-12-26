@@ -1,7 +1,7 @@
 #![no_main]
 //! Sealed file headers are read before authentication, so they must survive anything.
-use libfuzzer_sys::fuzz_target;
 use keep_vault::sealed::{DataKey, open, read_header};
+use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let _ = read_header(data);

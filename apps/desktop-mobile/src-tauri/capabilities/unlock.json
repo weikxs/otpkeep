@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "unlock",
+  "description": "The password window: unlocking and reading the theme and language.",
+  "windows": [
+    "unlock"
+  ],
+  "permissions": [
+    "allow-get-settings",
+    "allow-unlock"
+  ]
+}

@@ -4,10 +4,12 @@ use keep_vault::{EntryId, MemberKind, VaultDoc};
 use super::{Exchanged, SessionError, exchange_as_joiner, exchange_as_opener};
 use crate::channel::message::ErrorCode;
 use crate::digest::state_digest;
-use crate::membership::{membership, sign_event};
+use crate::housekeeping::{TOMBSTONE_GRACE_MS, prune_settled_tombstones};
+use crate::membership::membership;
 use crate::session::sync_data;
 use crate::testing::{
-    DAY_MS, GROUP, MINUTE_MS, add, channel_pair, founded, identity, member_doc, new_entry,
+    DAY_MS, GROUP, MINUTE_MS, add, channel_pair, founded, identity, legacy_doc, legacy_events,
+    member_doc, new_entry, signed_next,
 };
 
 fn pair() -> (VaultDoc, VaultDoc) {
@@ -118,36 +120,152 @@ async fn thousands_of_entries_travel_in_batches() {
 }
 
 #[tokio::test]
-async fn a_removal_stops_the_session_and_both_keep_the_membership_events() {
+async fn a_side_that_knows_the_peer_is_removed_stops_before_sending_anything_about_the_group() {
     let (a, b) = pair();
-    let removal = sign_event(
-        &identity(1),
-        &GROUP,
+    let removal = signed_next(
+        &a,
+        1,
         MemberKind::Remove {
             device: identity(2).device_id(),
         },
-        keep_vault::Hlc {
-            wall_ms: 10,
-            logical: 0,
-            device: a.device_tag,
-        },
+        10,
     );
     let mut a = a;
     a.group.as_mut().unwrap().events.push(removal);
-    let (b, _) = add(&b, "Not shared", 1, MINUTE_MS);
 
     let (on_a, on_b) = exchange(&a, &b, 2 * MINUTE_MS, 2 * MINUTE_MS).await;
 
-    for (side, original) in [(on_a, &a), (on_b, &b)] {
-        let Err(SessionError::Removed { keep }) = side else {
-            panic!("expected the session to stop over the removal");
-        };
-        assert!(membership(keep.group.as_ref().unwrap()).is_removed(identity(2).device_id()));
-        assert_eq!(
-            keep.entries, original.entries,
-            "only membership events are kept"
+    // The removed device is told only that it is not in the group.
+    for side in [on_a, on_b] {
+        assert!(
+            matches!(side, Err(SessionError::Stopped(ErrorCode::NotInGroup))),
+            "{side:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_group_that_needs_a_new_pairing_still_passes_its_removals_on() {
+    let (a, b) = pair();
+    let removal = signed_next(
+        &a,
+        1,
+        MemberKind::Remove {
+            device: identity(3).device_id(),
+        },
+        10,
+    );
+    let mut a = a;
+    if let Some(group) = a.group.as_mut() {
+        group.events.push(removal);
+        group.needs_repair = true;
+    }
+
+    let (on_a, on_b) = exchange(&a, &b, 2 * MINUTE_MS, 2 * MINUTE_MS).await;
+
+    for (side, marked) in [(on_a, true), (on_b, false)] {
+        let Err(SessionError::Removed { keep, code }) = side else {
+            panic!("expected the session to stop and keep the membership events");
+        };
+        assert_eq!(code, ErrorCode::RepairNeeded);
+        let group = keep.group.as_ref().unwrap();
+        assert!(membership(group).is_removed(identity(3).device_id()));
+        assert_eq!(
+            group.needs_repair, marked,
+            "the healthy side keeps syncing with others"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_fork_seen_only_by_putting_both_sides_together_is_known_to_both_afterwards() {
+    let (a, b) = pair();
+    // Device 3 signed two events that do not see each other; each side holds one.
+    let left = signed_next(
+        &a,
+        3,
+        MemberKind::Remove {
+            device: identity(3).device_id(),
+        },
+        10,
+    );
+    let right = signed_next(
+        &b,
+        3,
+        MemberKind::Join {
+            device: identity(4).device_id(),
+            dx_public: identity(4).dx_public(),
+            dx_cert: identity(4).dx_cert(),
+            platform: keep_vault::Platform::Linux,
+        },
+        11,
+    );
+    let (mut a, mut b) = (a, b);
+    a.group.as_mut().unwrap().events.push(left);
+    b.group.as_mut().unwrap().events.push(right);
+    let (b, _) = add(&b, "Not shared", 1, MINUTE_MS);
+    let three = identity(3).device_id();
+
+    let (on_a, on_b) = exchange(&a, &b, 2 * MINUTE_MS, 2 * MINUTE_MS).await;
+
+    // Device 3 is not in this session, so it goes on; its fork is now known to both.
+    for (side, original) in [(on_a, &a), (on_b, &b)] {
+        let done = side.unwrap();
+        assert!(membership(done.doc.group.as_ref().unwrap()).is_removed(three));
+        assert!(done.doc.entries.len() >= original.entries.len());
+    }
+}
+
+#[tokio::test]
+async fn a_large_group_travels_in_batches_and_syncs() {
+    use crate::membership::{event_id, sign_causal};
+    let stamp = |wall_ms: u64| keep_vault::Hlc {
+        wall_ms,
+        logical: 0,
+        device: keep_vault::DeviceTag([0; 8]),
+    };
+    let mut events = founded(1, &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    // The founder adds device 12; then every member removes it, again and again, each after its last.
+    let last_founder = event_id(&GROUP, events.last().unwrap());
+    let joined = identity(12);
+    let join_12 = sign_causal(
+        &identity(1),
+        &GROUP,
+        MemberKind::Join {
+            device: joined.device_id(),
+            dx_public: joined.dx_public(),
+            dx_cert: joined.dx_cert(),
+            platform: keep_vault::Platform::Linux,
+        },
+        stamp(20),
+        &[last_founder],
+    );
+    let join_12_id = event_id(&GROUP, &join_12);
+    events.push(join_12);
+    for n in 1..=11u8 {
+        let author = identity(n);
+        let mut previous = join_12_id;
+        for k in 0..100 {
+            let removal = sign_causal(
+                &author,
+                &GROUP,
+                MemberKind::Remove {
+                    device: joined.device_id(),
+                },
+                stamp(30 + k),
+                &[previous],
+            );
+            previous = event_id(&GROUP, &removal);
+            events.push(removal);
+        }
+    }
+    let (a, b) = (member_doc(1, &events), member_doc(2, &founded(1, &[2, 3])));
+
+    let (on_a, on_b) = exchange(&a, &b, 2 * MINUTE_MS, 2 * MINUTE_MS).await;
+    let (on_a, on_b) = (on_a.unwrap(), on_b.unwrap());
+
+    assert_eq!(on_a.digest, on_b.digest);
+    assert!(on_b.doc.group.as_ref().unwrap().events.len() > 1_000);
 }
 
 #[tokio::test]
@@ -272,4 +390,74 @@ async fn a_connection_cut_at_any_point_never_leaves_the_joiner_ahead() {
         cuts > 10,
         "every step of the data phase was cut once ({cuts} cuts)"
     );
+}
+
+#[tokio::test]
+async fn the_other_device_holds_a_tombstone_only_once_it_has_sent_it_back() {
+    let events = founded(1, &[2]);
+    let (a, b) = (member_doc(1, &events), member_doc(2, &events));
+    let (a, deleted) = add(&a, "Old", 1, MINUTE_MS);
+    let b = crate::merge::merge(&b, &a, &[]);
+    let a = keep_vault::edit::purge(&a, deleted, 2 * MINUTE_MS).unwrap();
+    let (on_a, on_b) = exchange(&a, &b, 3 * MINUTE_MS, 3 * MINUTE_MS).await;
+    let (on_a, on_b) = (on_a.unwrap(), on_b.unwrap());
+    let (id_a, id_b) = (identity(1).device_id().0, identity(2).device_id().0);
+    let late = 2 * MINUTE_MS + TOMBSTONE_GRACE_MS + DAY_MS;
+
+    // B may still fail to save this result and keep the entry: A must not count B yet.
+    assert_eq!(on_a.doc.tombstones[0].acked_by, vec![id_a]);
+    let mut both = vec![id_a, id_b];
+    both.sort_unstable();
+    assert_eq!(
+        on_b.doc.tombstones[0].acked_by, both,
+        "A sent it, so A holds it"
+    );
+    assert_eq!(on_a.digest, on_b.digest);
+    assert_eq!(
+        prune_settled_tombstones(&on_a.doc, late).tombstones.len(),
+        1,
+        "however long B stays away after a failed save"
+    );
+
+    // B saved it and syncs again: now A knows both hold it, and it can go once old enough.
+    let (again, _) = exchange(&on_a.doc, &on_b.doc, 4 * MINUTE_MS, 4 * MINUTE_MS).await;
+    let again = again.unwrap();
+    assert_eq!(again.doc.tombstones[0].acked_by, both);
+    assert!(
+        prune_settled_tombstones(&again.doc, late)
+            .tombstones
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_group_made_by_an_earlier_version_stops_the_session_and_asks_for_a_new_pairing() {
+    let a = legacy_doc(1, &legacy_events());
+    let b = legacy_doc(2, &legacy_events());
+
+    let (on_a, on_b) = exchange(&a, &b, 2 * MINUTE_MS, 2 * MINUTE_MS).await;
+
+    for side in [on_a, on_b] {
+        assert!(
+            matches!(side, Err(SessionError::Stopped(ErrorCode::RepairNeeded))),
+            "{side:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn devices_holding_one_group_under_unrelated_roots_stop() {
+    let (a, _) = pair();
+    // Device 2 holds a group with the same id rooted by device 9, which device 1 has never heard of.
+    let b = member_doc(2, &founded(9, &[2]));
+
+    let (on_a, on_b) = exchange(&a, &b, 2 * MINUTE_MS, 2 * MINUTE_MS).await;
+
+    // Device 2 does not count device 1 as a member, so it refuses before sending anything about its group.
+    for side in [on_a, on_b] {
+        assert!(
+            matches!(side, Err(SessionError::Stopped(ErrorCode::NotInGroup))),
+            "{side:?}"
+        );
+    }
 }

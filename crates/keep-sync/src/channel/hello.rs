@@ -98,13 +98,50 @@ impl Hello {
     }
 }
 
-/// 1–32 characters, no surrounding spaces, no control characters (design/06-sync.md §2).
+/// 1–32 characters, no surrounding spaces, no control characters, and nothing invisible that changes how
+/// the text around it is shown: no format characters (bidirectional overrides, embeddings and isolates,
+/// zero-width characters, the byte order mark), line or paragraph separators, or blank fillers
+/// (design/06-sync.md §2). A name is shown next to a fingerprint, so it must not be able to reorder or hide
+/// any of it.
 #[must_use]
 pub fn is_valid_lan_name(name: &str) -> bool {
     let count = name.chars().count();
     (1..=LAN_NAME_MAX_CHARS).contains(&count)
         && name.trim() == name
-        && !name.chars().any(char::is_control)
+        && !name.chars().any(|c| c.is_control() || is_invisible(c))
+}
+
+/// Unicode format characters (general category Cf), line and paragraph separators, and characters that show
+/// as blank space without being spaces.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x00AD
+            | 0x034F
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x2028..=0x202E
+            | 0x2060..=0x206F
+            | 0x3164
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF0..=0xFFFB
+            | 0x0001_10BD
+            | 0x0001_10CD
+            | 0x0001_3430..=0x0001_343F
+            | 0x0001_BCA0..=0x0001_BCA3
+            | 0x0001_D173..=0x0001_D17A
+            | 0x000E_0001
+            | 0x000E_0020..=0x000E_007F
+    )
 }
 
 /// The highest version both sides speak.

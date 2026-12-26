@@ -186,7 +186,7 @@ export interface MainApi extends SyncApi {
   unlock(password: string): Promise<MainState>;
   /** Tries again to open data that could not be opened. */
   retryOpen(): Promise<void>;
-  /** Puts back the previous version of a damaged vault; the damaged file is kept beside it. */
+  /** Puts back the previous version of a damaged vault; the damaged file is kept beside it for 30 days. */
   restorePrevious(): Promise<void>;
   setPinned(id: string, pinned: boolean): Promise<void>;
   setTags(id: string, tags: string[]): Promise<void>;

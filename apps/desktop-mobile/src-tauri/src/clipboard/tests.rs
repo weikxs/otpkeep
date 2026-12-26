@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -128,4 +129,46 @@ fn quitting_leaves_a_code_the_person_keeps() {
     clipboard.clear_now();
 
     assert_eq!(board.holds().as_deref(), Some("123456"));
+}
+
+#[test]
+fn one_board_is_kept_from_copy_to_clear() {
+    // On X11 a board dropped after writing hands the code to the clipboard manager, so the worker must
+    // open the board once and keep it while a code waits to be cleared.
+    let board = Fake::default();
+    let opened = Arc::new(AtomicUsize::new(0));
+    let clipboard = {
+        let board = board.clone();
+        let opened = Arc::clone(&opened);
+        Clipboard::with(Arc::new(move || {
+            opened.fetch_add(1, Ordering::SeqCst);
+            Some(Box::new(board.clone()) as Box<dyn Board>)
+        }))
+    };
+
+    clipboard
+        .copy_then_clear(code("123456"), Some(LONG))
+        .unwrap();
+    clipboard
+        .copy_then_clear(code("654321"), Some(LONG))
+        .unwrap();
+    clipboard
+        .copy_then_clear(code("111111"), Some(Duration::ZERO))
+        .unwrap();
+
+    assert!(eventually(|| board.holds().is_none()));
+    clipboard.clear_now();
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_clipboard_that_cannot_open_reports_an_error() {
+    let clipboard = Clipboard::with(Arc::new(|| None));
+
+    assert!(
+        clipboard
+            .copy_then_clear(code("123456"), Some(LONG))
+            .is_err()
+    );
+    clipboard.clear_now();
 }

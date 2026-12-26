@@ -17,6 +17,12 @@ const QUERY_VALUE: &AsciiSet = &NON_ALPHANUMERIC
 /// In the label, `@` also stays, so `alex@example.com` reads naturally; `:` inside a name is encoded so the
 /// literal `:` between issuer and account is unambiguous.
 const LABEL_PART: &AsciiSet = &QUERY_VALUE.remove(b'@');
+/// Room for everything in a link but the label, the secret and the issuer: scheme, type, parameter names and
+/// numbers (`otpauth://steam/`, `?secret=`, `&issuer=`, `&algorithm=SHA512`, `&digits=10`, and the longer of
+/// `&period=65535` and `&counter=18446744073709551615` come to 87 bytes).
+const LINK_OVERHEAD: usize = 96;
+/// Percent-encoding writes at most three bytes for each byte of text.
+const PERCENT_GROWTH: usize = 3;
 
 /// Writes the canonical link for `uri`: parameters with default values are left out.
 ///
@@ -30,8 +36,18 @@ pub fn write_key_uri(uri: &KeyUri) -> Zeroizing<String> {
         CodeKind::TimeBased { period_s } => ("totp", Some(period_s)),
         CodeKind::CounterBased => ("hotp", None),
     };
-    let mut link = Zeroizing::new(format!("otpauth://{kind}/{}", label(uri)));
+    let label = label(uri);
     let secret = base32::encode(uri.secret.expose());
+    // Sized up front: a growing buffer would leave copies of the secret behind in freed memory.
+    let mut link = Zeroizing::new(String::with_capacity(link_capacity(
+        &label,
+        &secret,
+        &uri.issuer,
+    )));
+    link.push_str("otpauth://");
+    link.push_str(kind);
+    link.push('/');
+    link.push_str(&label);
     link.push_str("?secret=");
     link.push_str(&secret);
     // Writing to a String cannot fail.
@@ -58,6 +74,11 @@ pub fn write_key_uri(uri: &KeyUri) -> Zeroizing<String> {
         }
     }
     link
+}
+
+/// An upper bound on the length of the link written from these parts.
+fn link_capacity(label: &str, secret: &str, issuer: &str) -> usize {
+    LINK_OVERHEAD + label.len() + secret.len() + issuer.len() * PERCENT_GROWTH
 }
 
 /// `issuer:account`, or just `account`. An account containing `:` always gets the separator, so it is not

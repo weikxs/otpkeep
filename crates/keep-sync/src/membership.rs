@@ -1,32 +1,30 @@
 //! Membership events and the member list (design/06-sync.md §1.2–1.3).
 //!
 //! Events merge as a set, and every device computes the members from the set with the same rules, so devices
-//! that hold the same events agree. The rules run over the events in one total order — by timestamp, then
-//! author, then content — so the result does not depend on the order events arrived in:
-//!
-//! - the earliest self-join founds the group; other self-joins count for nothing;
-//! - a join counts when its author is a member at that point and its certificate binds the joining device's
-//!   exchange key; a removed device never joins again;
-//! - any member may remove any member, permanently;
-//! - a device may only rename itself, and its latest name wins; names are applied after joins and removals,
-//!   since a new device names itself with its own clock, and count only for current members;
-//! - members added by a device that was later removed are marked, so the user can decide about them.
-//!
-//! Events signed by a removed device after its removal can still reach the group through a device that had
-//! not heard of the removal. They are kept, so every device converges on the same set, but they count for
-//! nothing once they sort after the removal.
+//! that hold the same events agree. A group in the causal format (it has an anchor) follows the causal rules
+//! (module `causal`): events name the events their authors had seen, and no timestamp decides anything. A
+//! group made by an earlier version still has old-format events ordered by timestamp (module `legacy`). Those
+//! timestamps were chosen by each event's author, so nothing built on them can be trusted: such a group is
+//! shown as it was but neither syncs nor changes, and its devices pair again (`group::needs_repair`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use keep_vault::{DeviceId, Hlc, MemberEvent, MemberKind, Platform, SyncGroup, encode_member_kind};
+use keep_vault::{DeviceId, Hlc, MemberEvent, MemberKind, Platform, SyncGroup};
 
-use crate::identity::{DeviceIdentity, verify, verify_dx_cert};
+use crate::identity::DeviceIdentity;
+
+mod causal;
+mod event;
+mod legacy;
+
+pub use causal::{AUTHOR_EVENTS_MAX, MAX_GROUP_EVENTS};
+pub use event::{
+    EventId, MAX_PARENTS, bound_group_id, event_id, is_causal, is_root, root_marker, sign_causal,
+    sign_event, verify_event,
+};
 
 /// The most devices a group may have (design/10-reference.md §2).
 pub const MAX_GROUP_MEMBERS: usize = 16;
-
-/// Domain separation for event signatures.
-const EVENT_CONTEXT: &[u8] = b"otpkeep member v1";
 
 /// A device in the group.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +33,8 @@ pub struct Member {
     pub device: DeviceId,
     /// Its X25519 key for handshakes.
     pub dx_public: [u8; 32],
+    /// Its signature binding `dx_public` to it and the group.
+    pub dx_cert: [u8; 64],
     /// Its platform.
     pub platform: Platform,
     /// Its latest LAN name, if it has set one.
@@ -56,7 +56,8 @@ pub struct Membership {
     pub members: BTreeMap<DeviceId, Member>,
     /// Devices removed for good.
     pub removed: BTreeSet<DeviceId>,
-    /// Members that were later removed.
+    /// Members that were later removed. In the causal format every removed device counts, since a group moved
+    /// from the old format does not carry who among them had joined.
     pub former: BTreeSet<DeviceId>,
 }
 
@@ -75,10 +76,9 @@ impl Membership {
 
     /// The devices that must hold a tombstone before it may be cleared: every device that ever joined.
     ///
-    /// Removed devices still count. A device that learned of a removal may not know of an earlier removal of
-    /// that removal's author — the removed device itself may hold it — which would make the removed device a
-    /// member again, still holding the deleted entry. No device can rule this out, so a removal never
-    /// releases a tombstone; the cost is a few bytes per deletion.
+    /// Removed devices still count: a removed device may still hold the deleted entry and pass it to a device
+    /// that has not heard of the removal, so a removal never releases a tombstone; the cost is a few bytes per
+    /// deletion.
     #[must_use]
     pub fn required_for_cleanup(&self) -> BTreeSet<DeviceId> {
         self.members.keys().chain(&self.former).copied().collect()
@@ -91,77 +91,185 @@ impl Membership {
     }
 }
 
-/// Signs a new event as `author`.
+/// The result of merging a peer's membership events.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergedEvents {
+    /// The events the group keeps.
+    pub events: Vec<MemberEvent>,
+    /// Some valid events had to be left out to stay within [`MAX_GROUP_EVENTS`]: every removal was kept,
+    /// but the group no longer syncs and its devices pair again.
+    pub overflow: bool,
+}
+
+/// The union of a group's events and the ones a peer sent, as the group keeps them. Ours were checked when
+/// they were stored; each of theirs that is new here is checked now and dropped when its signature, parents or
+/// certificate are invalid.
+///
+/// In a causal group (`anchor` set) the result follows the rules of module `causal`; old-format events are
+/// never accepted there. The result depends only on the union, so both sides of a session reach the same
+/// one. In an old-format group (`anchor` unset) only old-format events are merged.
 #[must_use]
-pub fn sign_event(
-    author: &DeviceIdentity,
+pub fn merge_member_events(
     group_id: &[u8; 16],
-    kind: MemberKind,
-    stamp: Hlc,
-) -> MemberEvent {
-    let signature = author.sign(&event_message(group_id, author.device_id(), &kind, stamp));
-    MemberEvent {
-        kind,
-        author: author.device_id(),
-        stamp,
-        signature,
+    anchor: Option<EventId>,
+    ours: &[MemberEvent],
+    theirs: &[MemberEvent],
+) -> MergedEvents {
+    let Some(anchor) = anchor else {
+        return MergedEvents {
+            events: legacy::merge(group_id, ours, theirs),
+            overflow: false,
+        };
+    };
+    let known: BTreeSet<(EventId, [u8; 64])> = ours
+        .iter()
+        .map(|e| (event_id(group_id, e), e.signature))
+        .collect();
+    let new: Vec<MemberEvent> = theirs
+        .iter()
+        .filter(|e| is_causal(e))
+        .filter(|e| !known.contains(&(event_id(group_id, e), e.signature)))
+        .filter(|e| {
+            let valid = verify_event(group_id, e);
+            if !valid {
+                tracing::warn!("dropped a membership event with an invalid signature");
+            }
+            valid
+        })
+        .cloned()
+        .collect();
+    let union: Vec<MemberEvent> = ours.iter().chain(&new).cloned().collect();
+    let (events, overflow) = kept_events(group_id, anchor, &union, MAX_GROUP_EVENTS);
+    if overflow {
+        tracing::warn!(
+            "the sync group has more membership events than allowed; it needs a new pairing"
+        );
     }
+    MergedEvents { events, overflow }
 }
 
-/// Whether the event is signed by its author for this group, and a join's certificate is valid.
-#[must_use]
-pub fn verify_event(group_id: &[u8; 16], event: &MemberEvent) -> bool {
-    let message = event_message(group_id, event.author, &event.kind, event.stamp);
-    if !verify(event.author, &message, &event.signature) {
-        return false;
-    }
-    match &event.kind {
-        MemberKind::Join {
-            device,
-            dx_public,
-            dx_cert,
-            ..
-        } => verify_dx_cert(*device, group_id, dx_public, dx_cert),
-        _ => true,
-    }
-}
-
-/// What a signature covers: context, group, author, time and the canonical CBOR of the kind.
-fn event_message(group_id: &[u8; 16], author: DeviceId, kind: &MemberKind, stamp: Hlc) -> Vec<u8> {
-    [
-        EVENT_CONTEXT,
-        group_id,
-        &author.0,
-        &stamp.wall_ms.to_be_bytes(),
-        &stamp.logical.to_be_bytes(),
-        &stamp.device.0,
-        &encode_member_kind(kind),
-    ]
-    .concat()
-}
-
-/// The union of our events and theirs, in canonical order. Ours were checked when they were stored; each of
-/// theirs that is new here is checked now, and dropped when its signature or certificate is invalid.
+/// [`merge_member_events`], events only.
 #[must_use]
 pub fn merge_events(
     group_id: &[u8; 16],
+    anchor: Option<EventId>,
     ours: &[MemberEvent],
     theirs: &[MemberEvent],
 ) -> Vec<MemberEvent> {
-    let mut merged: BTreeMap<SortKey, MemberEvent> =
-        ours.iter().map(|e| (sort_key(e), e.clone())).collect();
-    for event in theirs {
-        let key = sort_key(event);
-        if merged.contains_key(&key) {
-            continue;
-        }
-        if !verify_event(group_id, event) {
-            tracing::warn!("dropped a membership event with an invalid signature");
-            continue;
-        }
-        merged.insert(key, event.clone());
+    merge_member_events(group_id, anchor, ours, theirs).events
+}
+
+fn kept_events(
+    group_id: &[u8; 16],
+    anchor: EventId,
+    events: &[MemberEvent],
+    limit: usize,
+) -> (Vec<MemberEvent>, bool) {
+    let graph = causal::Graph::build(group_id, anchor, events);
+    let (kept, overflow) = graph.kept(limit);
+    (kept.into_iter().cloned().collect(), overflow)
+}
+
+/// The events of a causal group as it keeps them (see [`merge_member_events`]).
+#[must_use]
+pub fn canonical_events(
+    group_id: &[u8; 16],
+    anchor: EventId,
+    events: &[MemberEvent],
+) -> Vec<MemberEvent> {
+    kept_events(group_id, anchor, events, MAX_GROUP_EVENTS).0
+}
+
+/// Like [`canonical_events`] with another limit, for tests of the limit.
+#[cfg(test)]
+pub(crate) fn canonical_events_within(
+    group_id: &[u8; 16],
+    anchor: EventId,
+    events: &[MemberEvent],
+    limit: usize,
+) -> (Vec<MemberEvent>, bool) {
+    kept_events(group_id, anchor, events, limit)
+}
+
+/// The ids of the joins that count (for checks).
+#[cfg(test)]
+pub(crate) fn counting_joins(
+    group_id: &[u8; 16],
+    anchor: EventId,
+    events: &[MemberEvent],
+) -> BTreeSet<EventId> {
+    causal::Graph::build(group_id, anchor, events).counting_ids()
+}
+
+/// Every valid event of a causal group, before pruning (for checks against a direct reading of the rules).
+#[cfg(test)]
+pub(crate) fn valid_events(
+    group_id: &[u8; 16],
+    anchor: EventId,
+    events: &[MemberEvent],
+) -> Vec<MemberEvent> {
+    causal::Graph::build(group_id, anchor, events)
+        .valid()
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+/// Whether one more event besides a name fits in `group`.
+#[must_use]
+pub fn has_room(group: &SyncGroup) -> bool {
+    group.anchor.is_none_or(|anchor| {
+        causal::Graph::build(&group.group_id, anchor, &group.events).len_without_names()
+            < MAX_GROUP_EVENTS
+    })
+}
+
+/// The events a new event by `author` in `group` should name as its parents: those no other event follows,
+/// plus the latest own event and the counting join of the author and of each device in `also` (a removal
+/// names its target there), so the event always sees what it acts on. Empty for an old-format group. When
+/// there are more than [`MAX_PARENTS`], the latest heads in canonical order fill the room left.
+#[must_use]
+pub fn parents_for(group: &SyncGroup, author: DeviceId, also: &[DeviceId]) -> Vec<EventId> {
+    let Some(anchor) = group.anchor else {
+        return Vec::new();
+    };
+    let graph = causal::Graph::build(&group.group_id, anchor, &group.events);
+    let mut own: Vec<EventId> = std::iter::once(author)
+        .chain(also.iter().copied())
+        .flat_map(|d| graph.own_anchors(d))
+        .collect();
+    own.sort_unstable();
+    own.dedup();
+    let heads = graph.heads();
+    let room = MAX_PARENTS.saturating_sub(own.len());
+    let skip = heads.len().saturating_sub(room);
+    let mut parents: Vec<EventId> = own
+        .into_iter()
+        .chain(heads.into_iter().skip(skip))
+        .collect();
+    parents.sort_unstable();
+    parents.dedup();
+    parents
+}
+
+/// Signs `kind` as `author`'s next event in `group`, after everything the group holds (see [`parents_for`]). Nothing is signed in an
+/// old-format group; if it were, it would get an old-format event, so the group stays consistent.
+#[must_use]
+pub fn sign_next(
+    group: &SyncGroup,
+    author: &DeviceIdentity,
+    kind: MemberKind,
+    stamp: Hlc,
+) -> MemberEvent {
+    if group.anchor.is_none() {
+        return sign_event(author, &group.group_id, kind, stamp);
     }
-    merged.into_values().collect()
+    let also: Vec<DeviceId> = match &kind {
+        MemberKind::Remove { device } => vec![*device],
+        _ => Vec::new(),
+    };
+    let parents = parents_for(group, author.device_id(), &also);
+    sign_causal(author, &group.group_id, kind, stamp, &parents)
 }
 
 /// Each device's later last-sync time.
@@ -180,88 +288,15 @@ pub fn merge_presence(
     merged
 }
 
-/// Orders events totally: time, author, content, signature.
-type SortKey = (Hlc, DeviceId, Vec<u8>, [u8; 64]);
-
-fn sort_key(event: &MemberEvent) -> SortKey {
-    (
-        event.stamp,
-        event.author,
-        encode_member_kind(&event.kind),
-        event.signature,
-    )
-}
-
 /// The members, computed from the group's events.
 ///
 /// Stored events are trusted: every event enters a group either through [`merge_events`], which checks it,
-/// or through [`sign_event`] on this device, and the vault that holds them is authenticated.
+/// or signed on this device, and the vault that holds them is authenticated.
 #[must_use]
 pub fn membership(group: &SyncGroup) -> Membership {
-    let mut events: Vec<(SortKey, &MemberEvent)> =
-        group.events.iter().map(|e| (sort_key(e), e)).collect();
-    events.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut state = Membership::default();
-    for (_, event) in &events {
-        apply(&mut state, event);
-    }
-    // Names last: a new device signs its name with its own clock, which may sort before the join another
-    // device stamped. Only current members' names count; the latest in the order wins.
-    for (_, event) in &events {
-        if let MemberKind::Rename { device, lan_name } = &event.kind
-            && *device == event.author
-            && let Some(member) = state.members.get_mut(device)
-        {
-            member.lan_name = Some(lan_name.clone());
-        }
-    }
-    let removed = state.removed.clone();
-    for member in state.members.values_mut() {
-        member.added_by_removed = removed.contains(&member.added_by);
-    }
-    state
-}
-
-fn apply(state: &mut Membership, event: &MemberEvent) {
-    let author_is_member = state.is_member(event.author);
-    match &event.kind {
-        MemberKind::Join {
-            device,
-            dx_public,
-            platform,
-            ..
-        } => {
-            let founding = state.founder.is_none() && *device == event.author;
-            if (founding || author_is_member)
-                && !state.is_removed(*device)
-                && !state.is_member(*device)
-            {
-                if founding {
-                    state.founder = Some(*device);
-                }
-                state.members.insert(
-                    *device,
-                    Member {
-                        device: *device,
-                        dx_public: *dx_public,
-                        platform: *platform,
-                        lan_name: None,
-                        added_by: event.author,
-                        added_by_removed: false,
-                        joined_at: event.stamp,
-                    },
-                );
-            }
-        }
-        MemberKind::Remove { device } => {
-            if author_is_member {
-                if state.members.remove(device).is_some() {
-                    state.former.insert(*device);
-                }
-                state.removed.insert(*device);
-            }
-        }
-        MemberKind::Rename { .. } | MemberKind::Other { .. } => {}
+    match group.anchor {
+        Some(anchor) => causal::Graph::build(&group.group_id, anchor, &group.events).membership(),
+        None => legacy::membership(&group.events),
     }
 }
 

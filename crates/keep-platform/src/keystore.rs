@@ -116,7 +116,7 @@ impl SystemKeystore {
 
     /// The keystore under another service name, for example a test-only one.
     #[must_use]
-    pub fn with_service(service: &str) -> Self {
+    pub(crate) fn with_service(service: &str) -> Self {
         Self {
             service: service.to_owned(),
         }
@@ -169,6 +169,12 @@ impl Keystore for SystemKeystore {
 }
 
 /// Installs this platform's credential store once per process.
+///
+/// On macOS this is the login keychain (a file-based keychain): its items never sync to other devices
+/// and are readable once the user has logged in, which is what design/02-data.md §3.2 asks for. The
+/// accessibility and synchronisation attributes the design names exist only for the data-protection keychain,
+/// which needs a provisioning-profile signed app and would not see the items already stored, so they are not
+/// set here.
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 static PLATFORM_STORE: std::sync::LazyLock<Result<(), KeystoreError>> =
     std::sync::LazyLock::new(|| {

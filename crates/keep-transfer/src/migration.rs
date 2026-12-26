@@ -3,21 +3,22 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
-use keep_passcode::{CodeKind, CodeSpec, Digest, SecretKey};
+use keep_passcode::{CodeKind, CodeSpec, Digest, MAX_SECRET_BYTES, SecretKey};
 use percent_encoding::percent_decode_str;
 use zeroize::Zeroizing;
 
-mod collect;
 mod export;
 mod wire;
 
-pub use collect::{Added, BatchStatus, MigrationCollector};
 pub use export::{
     BATCH_BUDGET_BYTES, ExportError, ExportItem, Incompatible, MigrationExport, encode_migration,
 };
 use wire::{Reader, Value};
 
 const SCHEME: &str = "otpauth-migration://";
+/// The longest transfer code read. A QR code holds at most about 3 KiB, and percent-encoding a pasted one can
+/// triple its Base64.
+pub const MAX_TRANSFER_LINK_BYTES: usize = 16 * 1024;
 
 // MigrationPayload fields.
 const PAYLOAD_PARAMS: u64 = 1;
@@ -62,19 +63,8 @@ pub enum Unsupported {
     Kind(u64),
     /// No secret.
     NoSecret,
-    /// The account's data is damaged.
+    /// The account's data is damaged, or its secret is longer than [`MAX_SECRET_BYTES`].
     Malformed,
-}
-
-/// A value that was "unspecified" in the code and was read as the default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Assumed {
-    /// Read as SHA-1.
-    Algorithm,
-    /// Read as 6 digits.
-    Digits,
-    /// Read as TOTP.
-    Kind,
 }
 
 /// One account from a transfer code.
@@ -90,8 +80,6 @@ pub struct MigrationItem {
     pub spec: CodeSpec,
     /// HOTP counter.
     pub counter: u64,
-    /// Values that were unspecified and read as defaults.
-    pub assumed: Vec<Assumed>,
 }
 
 /// An account that could not be read, by its position in the batch.
@@ -118,16 +106,18 @@ pub struct MigrationBatch {
     pub items: Vec<MigrationItem>,
     /// Accounts skipped.
     pub unreadable: Vec<ItemProblem>,
-    /// Size of the payload in bytes.
-    pub encoded_len: usize,
 }
 
 /// Reads a transfer code as a scanner or a paste returns it.
 ///
 /// # Errors
 ///
-/// Returns [`MigrationFault`] when the link or its payload cannot be read.
+/// Returns [`MigrationFault`] when the link or its payload cannot be read; a text longer than
+/// [`MAX_TRANSFER_LINK_BYTES`] is [`MigrationFault::BadPayload`].
 pub fn decode_migration_link(text: &str) -> Result<MigrationBatch, MigrationFault> {
+    if text.len() > MAX_TRANSFER_LINK_BYTES {
+        return Err(MigrationFault::BadPayload);
+    }
     let text = text.trim();
     let prefix = text
         .get(..SCHEME.len())
@@ -140,13 +130,19 @@ pub fn decode_migration_link(text: &str) -> Result<MigrationBatch, MigrationFaul
         .split('&')
         .find_map(|pair| pair.strip_prefix("data="))
         .ok_or(MigrationFault::DataMissing)?;
+    // Decoded into one buffer sized up front and wiped after use: the Base64 holds the secrets.
+    let mut decoded = Zeroizing::new(Vec::with_capacity(data.len()));
+    decoded.extend(percent_decode_str(data));
     // Some scanners turn '+' into a space; Base64 has no spaces, so they can be put back.
-    let decoded = Zeroizing::new(
-        percent_decode_str(data)
-            .decode_utf8_lossy()
-            .replace(' ', "+"),
-    );
-    let unpadded = decoded.trim_end_matches('=');
+    for byte in decoded.iter_mut().filter(|byte| **byte == b' ') {
+        *byte = b'+';
+    }
+    let padding = decoded
+        .iter()
+        .rev()
+        .take_while(|byte| **byte == b'=')
+        .count();
+    let unpadded = &decoded[..decoded.len() - padding];
     let bytes = Zeroizing::new(
         STANDARD_NO_PAD
             .decode(unpadded)
@@ -164,7 +160,6 @@ fn decode_payload(bytes: &[u8]) -> Result<MigrationBatch, MigrationFault> {
         batch_index: 0,
         items: Vec::new(),
         unreadable: Vec::new(),
-        encoded_len: bytes.len(),
     };
     let mut reader = Reader::new(bytes);
     let mut index = 0;
@@ -221,38 +216,30 @@ fn decode_item(message: &[u8]) -> Result<MigrationItem, Unsupported> {
             _ => {}
         }
     }
-    let mut assumed = Vec::new();
+    // 0 is "unspecified" and is read as the default: SHA-1, 6 digits, TOTP.
     let digest = match raw.algorithm {
-        0 => {
-            assumed.push(Assumed::Algorithm);
-            Digest::Sha1
-        }
-        1 => Digest::Sha1,
+        0 | 1 => Digest::Sha1,
         2 => Digest::Sha256,
         3 => Digest::Sha512,
         4 => Digest::Md5,
         other => return Err(Unsupported::Algorithm(other)),
     };
     let digits = match raw.digits {
-        0 => {
-            assumed.push(Assumed::Digits);
-            6
-        }
-        1 => 6,
+        0 | 1 => 6,
         2 => 8,
         other => return Err(Unsupported::Digits(other)),
     };
     let kind = match raw.kind {
-        0 => {
-            assumed.push(Assumed::Kind);
-            CodeKind::TimeBased { period_s: 30 }
-        }
         1 => CodeKind::CounterBased,
-        2 => CodeKind::TimeBased { period_s: 30 },
+        0 | 2 => CodeKind::TimeBased { period_s: 30 },
         other => return Err(Unsupported::Kind(other)),
     };
     let spec = CodeSpec::new(kind, digest, digits).map_err(|_| Unsupported::Malformed)?;
-    let secret = SecretKey::from_bytes(raw.secret.to_vec()).map_err(|_| Unsupported::NoSecret)?;
+    if raw.secret.len() > MAX_SECRET_BYTES {
+        return Err(Unsupported::Malformed);
+    }
+    let secret =
+        SecretKey::from_untrusted_bytes(raw.secret.to_vec()).map_err(|_| Unsupported::NoSecret)?;
     let (issuer, account) = split_name(&raw.name, &raw.issuer);
     let counter = if kind == CodeKind::CounterBased {
         raw.counter
@@ -265,7 +252,6 @@ fn decode_item(message: &[u8]) -> Result<MigrationItem, Unsupported> {
         account,
         spec,
         counter,
-        assumed,
     })
 }
 

@@ -7,15 +7,16 @@ use keep_transfer::source::{Source, SourceError, read_source, read_text};
 use keep_vault::VaultDoc;
 use keep_vault::open::{CreateError, create_vault};
 use serde::Deserialize;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use super::import_view::{ImportView, view};
-use super::key::{read_spec, read_typed_secret};
+use super::key::{REDACTED, read_spec, read_typed_secret, typed_secret};
 use super::{Core, CoreError, Vault};
 use crate::staging::Staged;
 
-/// What the manual form sends (PRD FR-2.2). The secret is typed by the person, so it does come in.
-#[derive(Debug, Clone, Deserialize)]
+/// What the manual form sends (PRD FR-2.2). The secret is typed by the person, so it does come in; it is wiped
+/// when the form is dropped and never shown by `Debug`.
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ManualForm {
     #[serde(default)]
@@ -24,7 +25,8 @@ pub struct ManualForm {
     pub issuer: String,
     #[serde(default)]
     pub account: String,
-    pub secret: String,
+    #[serde(deserialize_with = "typed_secret")]
+    pub secret: Zeroizing<String>,
     /// `totp`, `hotp` or `steam`.
     pub kind: String,
     #[serde(default = "default_algorithm")]
@@ -37,10 +39,19 @@ pub struct ManualForm {
     pub counter: u64,
 }
 
-impl Drop for ManualForm {
-    /// The typed secret is wiped when the form is dropped.
-    fn drop(&mut self) {
-        self.secret.zeroize();
+impl std::fmt::Debug for ManualForm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManualForm")
+            .field("title", &self.title)
+            .field("issuer", &self.issuer)
+            .field("account", &self.account)
+            .field("secret", &REDACTED)
+            .field("kind", &self.kind)
+            .field("algorithm", &self.algorithm)
+            .field("digits", &self.digits)
+            .field("period_s", &self.period_s)
+            .field("counter", &self.counter)
+            .finish()
     }
 }
 
@@ -79,9 +90,15 @@ impl Core {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError`] when the data is not open or no token can be made.
+    /// Returns [`CoreError::Invalid`] with `TEXT_TOO_LONG` for text longer than
+    /// [`keep_transfer::source::MAX_TEXT_BYTES`] or with more accounts than one import may bring, and
+    /// [`CoreError`] when the data is not open or no token can be made.
     pub fn stage_text(&mut self, text: &str) -> Result<ImportView, CoreError> {
-        self.stage(read_text(text))
+        let source = read_text(text).map_err(|error| match error {
+            SourceError::TooLarge => CoreError::Invalid("TEXT_TOO_LONG"),
+            other => CoreError::Import(source_problem(other)),
+        })?;
+        self.stage(source)
     }
 
     /// Stages a file or picture; a backup needs `password`.
@@ -227,11 +244,16 @@ impl Core {
 ///
 /// # Errors
 ///
-/// Returns [`CoreError::Import`] when the source cannot be read at all.
+/// Returns [`CoreError::Import`] when the source cannot be read at all, and [`CoreError::Invalid`] with
+/// `SOURCE_TOO_LARGE` when it holds more accounts than one import may bring.
 pub fn read_bytes(bytes: &[u8], password: Option<&str>) -> Result<Source, CoreError> {
-    read_source(bytes, password).map_err(|e| CoreError::Import(source_problem(e)))
+    read_source(bytes, password).map_err(|error| match error {
+        SourceError::TooLarge => CoreError::Invalid("SOURCE_TOO_LARGE"),
+        other => CoreError::Import(source_problem(other)),
+    })
 }
 
+/// The problem to show for a source that cannot be read; [`SourceError::TooLarge`] is mapped by the callers.
 fn source_problem(error: SourceError) -> ImportProblem {
     match error {
         SourceError::NeedsPassword => ImportProblem::NeedsBackupPassword,
@@ -241,7 +263,7 @@ fn source_problem(error: SourceError) -> ImportProblem {
         SourceError::Backup(BackupError::NewerFormat) => ImportProblem::BackupNewer,
         SourceError::Backup(_) => ImportProblem::BackupDamaged,
         SourceError::ImageTooLarge => ImportProblem::ImageTooLarge,
-        SourceError::Unknown => ImportProblem::UnknownFormat,
+        SourceError::Unknown | SourceError::TooLarge => ImportProblem::UnknownFormat,
     }
 }
 

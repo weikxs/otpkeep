@@ -13,8 +13,11 @@ use crate::membership::membership;
 pub struct PeerInfo {
     /// Its identity.
     pub device: DeviceId,
-    /// Its LAN name.
+    /// Its LAN name: the name it signed as a member, or else what it says in its introduction.
     pub lan_name: String,
+    /// Whether `lan_name` is the name the device signed as a member. A device that is not a member yet (in
+    /// pairing), or a member that never named itself, only says its name; show such a name as unconfirmed.
+    pub name_verified: bool,
     /// Its platform.
     pub platform: Platform,
     /// Its full fingerprint, for the "allow" prompt.
@@ -26,7 +29,8 @@ pub struct PeerInfo {
 ///
 /// # Errors
 ///
-/// Returns the code to send: `VERSION_MISMATCH`, `REMOVED` or `NOT_IN_GROUP`.
+/// Returns the code to send: `VERSION_MISMATCH`, `REPAIR_NEEDED` (a group made by an earlier version) or
+/// `NOT_IN_GROUP` (also to a removed device, which learns nothing more).
 pub fn check_member(
     doc: &VaultDoc,
     hello: &Hello,
@@ -36,10 +40,10 @@ pub fn check_member(
         return Err(ErrorCode::VersionMismatch);
     }
     let group = doc.group.as_ref().ok_or(ErrorCode::NotInGroup)?;
-    let members = membership(group);
-    if members.is_removed(hello.device) {
-        return Err(ErrorCode::Removed);
+    if group.anchor.is_none() {
+        return Err(ErrorCode::RepairNeeded);
     }
+    let members = membership(group);
     let member = members
         .members
         .get(&hello.device)
@@ -47,9 +51,14 @@ pub fn check_member(
     if member.dx_public != remote_static {
         return Err(ErrorCode::NotInGroup);
     }
+    let (lan_name, name_verified) = member
+        .lan_name
+        .clone()
+        .map_or_else(|| (hello.lan_name.clone(), false), |name| (name, true));
     Ok(PeerInfo {
         device: hello.device,
-        lan_name: hello.lan_name.clone(),
+        lan_name,
+        name_verified,
         platform: member.platform,
         fingerprint: full_fingerprint(hello.device),
     })

@@ -113,9 +113,9 @@ pub(crate) fn sync_wait(
     })?;
     match outcome {
         WindowOutcome::Synced { peer, result } => {
-            commit(&mut service, &peer, result.doc, &result.overwritten)
+            commit(&mut service, &peer, &result.doc, &result.overwritten, now())
         }
-        WindowOutcome::Removed { keep } => Err(removed(&mut service, *keep)),
+        WindowOutcome::Removed { keep, code } => Err(removed(&mut service, *keep, code)),
         WindowOutcome::Closed(reason) => Err(closed(reason)),
         WindowOutcome::Stopped(code) => Err(stopped(code)),
     }
@@ -168,9 +168,9 @@ pub(crate) fn sync_join(
     let outcome = rt.block_on(join_sync(&joiner, &window, code, &doc, now));
     match outcome {
         JoinOutcome::Synced { peer, result } => {
-            commit(&mut service, &peer, result.doc, &result.overwritten)
+            commit(&mut service, &peer, &result.doc, &result.overwritten, now())
         }
-        JoinOutcome::Removed { keep } => Err(removed(&mut service, *keep)),
+        JoinOutcome::Removed { keep, code } => Err(removed(&mut service, *keep, code)),
         JoinOutcome::Busy => Err(stopped(keep_sync::channel::message::ErrorCode::Busy)),
         JoinOutcome::WrongCode => Err(stopped(keep_sync::channel::message::ErrorCode::CodeWrong)),
         JoinOutcome::Unreachable => Err(not_synced(
@@ -188,14 +188,16 @@ pub(crate) fn sync_join(
 pub(super) fn commit(
     service: &mut VaultService,
     peer: &PeerInfo,
-    doc: VaultDoc,
+    doc: &VaultDoc,
     overwritten: &[(
         keep_vault::EntryId,
         keep_vault::history::HistoryField,
         String,
     )],
+    now_ms: u64,
 ) -> Result<Printed, CliError> {
     let before = service.doc().entries.len();
+    let doc = keep_sync::housekeeping::prune_settled_tombstones(doc, now_ms);
     service
         .commit_synced(doc, overwritten)
         .map_err(service_error)?;
@@ -212,9 +214,13 @@ pub(super) fn commit(
     })
 }
 
-fn removed(service: &mut VaultService, keep: VaultDoc) -> CliError {
+fn removed(
+    service: &mut VaultService,
+    keep: VaultDoc,
+    code: keep_sync::channel::message::ErrorCode,
+) -> CliError {
     let _ = service.commit_synced(keep, &[]);
-    stopped(keep_sync::channel::message::ErrorCode::Removed)
+    stopped(code)
 }
 
 pub(super) fn closed(reason: CloseReason) -> CliError {
@@ -235,7 +241,7 @@ pub(super) fn closed(reason: CloseReason) -> CliError {
             "ALLOW_TIMEOUT",
             "the request was not allowed within 30 seconds",
         ),
-        CloseReason::DataIdle | CloseReason::SessionTimeout => not_synced(
+        CloseReason::SessionTimeout => not_synced(
             "SESSION_TIMEOUT",
             "the session timed out; nothing was changed",
         ),
@@ -255,11 +261,18 @@ fn own_name(doc: &VaultDoc, identity: &DeviceIdentity) -> String {
     keep_link::device::own_name(doc, identity)
 }
 
+/// The peer as shown in prompts: the fingerprint first, so nothing in the name can shift or hide it, then the
+/// name, marked when it is only what the device says about itself.
 pub(super) fn describe(peer: &PeerInfo) -> String {
+    let unconfirmed = if peer.name_verified {
+        ""
+    } else {
+        ", name not confirmed"
+    };
     format!(
-        "{} · {} ({})",
-        peer.lan_name,
+        "{} \"{}\" ({}{unconfirmed})",
         peer.fingerprint,
+        peer.lan_name,
         super::platform_name(peer.platform)
     )
 }

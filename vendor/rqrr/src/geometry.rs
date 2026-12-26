@@ -81,15 +81,19 @@ impl Perspective {
 }
 
 pub fn line_intersect(p0: &Point, p1: &Point, q0: &Point, q1: &Point) -> Option<Point> {
+    // OTPKeep patch: computed in i128, since the products overflow i32 on large images, and `None` when the
+    // intersection lies outside the i32 range.
+    let (p0x, p0y, p1x, p1y) = (p0.x as i128, p0.y as i128, p1.x as i128, p1.y as i128);
+    let (q0x, q0y, q1x, q1y) = (q0.x as i128, q0.y as i128, q1.x as i128, q1.y as i128);
     /* (a, b) is perpendicular to line p */
-    let a = -(p1.y - p0.y);
-    let b = p1.x - p0.x;
+    let a = -(p1y - p0y);
+    let b = p1x - p0x;
     /* (c, d) is perpendicular to line q */
-    let c = -(q1.y - q0.y);
-    let d = q1.x - q0.x;
+    let c = -(q1y - q0y);
+    let d = q1x - q0x;
     /* e and f are dot products of the respective vectors with p and q */
-    let e = a * p1.x + b * p1.y;
-    let f = c * q1.x + d * q1.y;
+    let e = a * p1x + b * p1y;
+    let f = c * q1x + d * q1y;
     /* Now we need to solve:
      *     [a b] [rx]   [e]
      *     [c d] [ry] = [f]
@@ -103,8 +107,8 @@ pub fn line_intersect(p0: &Point, p1: &Point, q0: &Point, q1: &Point) -> Option<
         None
     } else {
         Some(Point {
-            x: (d * e - b * f) / det,
-            y: (-c * e + a * f) / det,
+            x: i32::try_from((d * e - b * f) / det).ok()?,
+            y: i32::try_from((-c * e + a * f) / det).ok()?,
         })
     }
 }
@@ -123,6 +127,8 @@ pub struct BresenhamScan {
 }
 
 impl BresenhamScan {
+    /// OTPKeep note: `from` and `to` must lie inside the image (callers clamp them), so the differences below
+    /// cannot overflow and the scan visits at most one point per pixel of the longer image side.
     pub fn new(from: &Point, to: &Point) -> Self {
         let n = to.x - from.x;
         let d = to.y - from.y;
@@ -285,6 +291,25 @@ mod tests {
         let q1 = Point { x: 1, y: -9 };
 
         assert_eq!(line_intersect(&p0, &p1, &q0, &q1), None)
+    }
+
+    /// OTPKeep patch: corners far apart overflowed i32 in the products.
+    #[test]
+    fn test_line_intersect_far_points_do_not_overflow() {
+        let p0 = Point { x: 0, y: 0 };
+        let p1 = Point { x: 40_000, y: 1 };
+        let q0 = Point { x: 0, y: 40_000 };
+        let q1 = Point { x: 1, y: 0 };
+
+        assert!(line_intersect(&p0, &p1, &q0, &q1).is_some());
+
+        let far = Point {
+            x: i32::MAX,
+            y: i32::MAX,
+        };
+        let near = Point { x: i32::MAX, y: 0 };
+        let flat = Point { x: i32::MIN, y: 1 };
+        let _ = line_intersect(&far, &near, &flat, &Point { x: 0, y: 0 });
     }
 
     #[test]

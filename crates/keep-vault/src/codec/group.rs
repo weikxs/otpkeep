@@ -14,6 +14,8 @@ const GROUP_ID: u64 = 1;
 const GROUP_TAG_KEY: u64 = 2;
 const GROUP_EVENTS: u64 = 3;
 const GROUP_PRESENCE: u64 = 4;
+const GROUP_ANCHOR: u64 = 5;
+const GROUP_NEEDS_REPAIR: u64 = 6;
 
 const EVENT_KIND: u64 = 1;
 const EVENT_AUTHOR: u64 = 2;
@@ -26,6 +28,11 @@ const JOIN_DX_PUBLIC: u64 = 2;
 const JOIN_DX_CERT: u64 = 3;
 const JOIN_PLATFORM: u64 = 4;
 const RENAME_LAN_NAME: u64 = 2;
+/// An event's parents travel inside its kind map, so a version that does not know them keeps the whole kind
+/// as received (an unknown field makes the kind unknown) instead of failing to read the event.
+const KIND_PARENTS: u64 = 9;
+/// More parents than any honest event needs.
+const MAX_PARENTS_DECODED: usize = 256;
 
 const KIND_JOIN: u64 = 1;
 const KIND_REMOVE: u64 = 2;
@@ -55,6 +62,12 @@ pub(super) fn group_to_value(group: &SyncGroup) -> Value {
             ),
         ),
     ];
+    if let Some(anchor) = group.anchor {
+        pairs.push((int(GROUP_ANCHOR), Value::Bytes(anchor.to_vec())));
+    }
+    if group.needs_repair {
+        pairs.push((int(GROUP_NEEDS_REPAIR), Value::Bool(true)));
+    }
     pairs.extend(extra_pairs(&group.extra));
     Value::Map(pairs)
 }
@@ -77,11 +90,22 @@ pub(super) fn group_from_value(mut value: Value) -> Result<SyncGroup, DecodeErro
     .into_iter()
     .map(presence_from_value)
     .collect::<Result<_, _>>()?;
+    let anchor = map
+        .optional(GROUP_ANCHOR)
+        .map(|v| as_fixed(v, "group.anchor"))
+        .transpose()?;
+    let needs_repair = match map.optional(GROUP_NEEDS_REPAIR) {
+        None => false,
+        Some(Value::Bool(flag)) => flag,
+        Some(_) => return Err(DecodeError::Invalid("group.needs_repair")),
+    };
     Ok(SyncGroup {
         group_id,
         tag_key,
         events,
         presence,
+        anchor,
+        needs_repair,
         extra: map.into_extra(),
     })
 }
@@ -98,7 +122,10 @@ fn presence_from_value(value: Value) -> Result<(DeviceId, Hlc), DecodeError> {
 /// The CBOR of one event, as stored and as sent.
 pub(super) fn event_to_value(event: &MemberEvent) -> Value {
     Value::Map(vec![
-        (int(EVENT_KIND), kind_to_value(&event.kind)),
+        (
+            int(EVENT_KIND),
+            kind_with_parents(&event.kind, &event.parents),
+        ),
         (int(EVENT_AUTHOR), Value::Bytes(event.author.0.to_vec())),
         (int(EVENT_STAMP), hlc_to_value(event.stamp)),
         (int(EVENT_SIGNATURE), Value::Bytes(event.signature.to_vec())),
@@ -107,7 +134,8 @@ pub(super) fn event_to_value(event: &MemberEvent) -> Value {
 
 fn event_from_value(mut value: Value) -> Result<MemberEvent, DecodeError> {
     let mut map = MapReader::take(&mut value, "event")?;
-    let kind = kind_from_value(map.required(EVENT_KIND, "event.kind")?)?;
+    let (kind, parents) = take_parents(map.required(EVENT_KIND, "event.kind")?);
+    let kind = kind_from_value(kind)?;
     let author = DeviceId(as_fixed(
         map.required(EVENT_AUTHOR, "event.author")?,
         "event.author",
@@ -122,8 +150,59 @@ fn event_from_value(mut value: Value) -> Result<MemberEvent, DecodeError> {
         kind,
         author,
         stamp,
+        parents,
         signature,
     })
+}
+
+/// The kind map with the parents added under their own key, when there are any.
+fn kind_with_parents(kind: &MemberKind, parents: &[[u8; 32]]) -> Value {
+    let value = kind_to_value(kind);
+    if parents.is_empty() {
+        return value;
+    }
+    let Value::Map(mut pairs) = value else {
+        return value;
+    };
+    pairs.push((
+        int(KIND_PARENTS),
+        Value::Array(parents.iter().map(|p| Value::Bytes(p.to_vec())).collect()),
+    ));
+    Value::Map(pairs)
+}
+
+/// Splits the parents off a kind map. A field under the parents' key that is not a list of 1 to 256 ids is left
+/// in the kind, which then reads as a kind this version does not know, kept exactly as received.
+fn take_parents(value: Value) -> (Value, Vec<[u8; 32]>) {
+    let Value::Map(pairs) = value else {
+        return (value, Vec::new());
+    };
+    let position = pairs.iter().position(|(k, _)| *k == int(KIND_PARENTS));
+    let parents = position.and_then(|i| parents_of(&pairs[i].1));
+    match (position, parents) {
+        (Some(i), Some(parents)) => {
+            let mut rest = pairs;
+            rest.remove(i);
+            (Value::Map(rest), parents)
+        }
+        _ => (Value::Map(pairs), Vec::new()),
+    }
+}
+
+fn parents_of(value: &Value) -> Option<Vec<[u8; 32]>> {
+    let Value::Array(items) = value else {
+        return None;
+    };
+    if items.is_empty() || items.len() > MAX_PARENTS_DECODED {
+        return None;
+    }
+    items
+        .iter()
+        .map(|item| match item {
+            Value::Bytes(bytes) => <[u8; 32]>::try_from(bytes.as_slice()).ok(),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The CBOR of an event's kind: the part of the event, besides author and time, that is signed.

@@ -1,5 +1,7 @@
 //! Writing transfer codes for Google Authenticator (design/05-transfer.md §5.4).
 
+use std::fmt::Write as _;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use keep_passcode::{CodeKind, CodeSpec, Digest, SecretKey};
@@ -20,6 +22,15 @@ pub const BATCH_BUDGET_BYTES: usize = 600;
 const BATCH_HEADER_BYTES: usize = 24;
 const PAYLOAD_VERSION_VALUE: u64 = 1;
 const TRANSFER_PERIOD_S: u16 = 30;
+/// The longest field key plus length prefix of a length-delimited field: one key byte and a ten-byte varint.
+const FIELD_PREFIX_MAX: usize = 11;
+/// Room in an encoded account for its three length prefixes and its four number fields.
+const ITEM_FIELDS_MAX: usize = 7 * FIELD_PREFIX_MAX;
+/// Room in a payload for the four batch number fields.
+const BATCH_FIELDS_MAX: usize = 4 * FIELD_PREFIX_MAX;
+const LINK_PREFIX: &str = "otpauth-migration://offline?data=";
+/// Percent-encoding writes at most three bytes for each byte of text.
+const PERCENT_GROWTH: usize = 3;
 
 /// One account to export.
 #[derive(Debug, Clone, Copy)]
@@ -98,7 +109,13 @@ pub fn encode_migration(
         .iter()
         .zip(0u64..)
         .map(|(members, index)| {
-            let mut payload = Zeroizing::new(Vec::new());
+            // Every buffer is sized up front: a growing one would leave copies of the secrets in freed memory.
+            let capacity = members
+                .iter()
+                .map(|&member| encoded[member].len() + FIELD_PREFIX_MAX)
+                .sum::<usize>()
+                + BATCH_FIELDS_MAX;
+            let mut payload = Zeroizing::new(Vec::with_capacity(capacity));
             for &member in members {
                 put_bytes_field(&mut payload, PAYLOAD_PARAMS, &encoded[member]);
             }
@@ -106,11 +123,7 @@ pub fn encode_migration(
             put_varint_field(&mut payload, PAYLOAD_BATCH_SIZE, size);
             put_varint_field(&mut payload, PAYLOAD_BATCH_INDEX, index);
             put_varint_field(&mut payload, PAYLOAD_BATCH_ID, batch_id);
-            let data = Zeroizing::new(STANDARD.encode(&*payload));
-            Zeroizing::new(format!(
-                "otpauth-migration://offline?data={}",
-                utf8_percent_encode(&data, NON_ALPHANUMERIC)
-            ))
+            transfer_link(&payload)
         })
         .collect();
     Ok(MigrationExport {
@@ -118,6 +131,18 @@ pub fn encode_migration(
         separate,
         algorithm_unverified,
     })
+}
+
+/// The transfer code for one payload.
+fn transfer_link(payload: &[u8]) -> Zeroizing<String> {
+    let data = Zeroizing::new(STANDARD.encode(payload));
+    let mut link = Zeroizing::new(String::with_capacity(
+        LINK_PREFIX.len() + data.len() * PERCENT_GROWTH,
+    ));
+    link.push_str(LINK_PREFIX);
+    // Writing to a String cannot fail.
+    let _ = write!(link, "{}", utf8_percent_encode(&data, NON_ALPHANUMERIC));
+    link
 }
 
 fn compatibility(spec: CodeSpec) -> Option<Incompatible> {
@@ -136,9 +161,11 @@ fn compatibility(spec: CodeSpec) -> Option<Incompatible> {
 }
 
 fn encode_item(item: &ExportItem<'_>) -> Zeroizing<Vec<u8>> {
-    let mut out = Zeroizing::new(Vec::new());
+    let name = name(item);
+    let capacity = item.secret.expose().len() + name.len() + item.issuer.len() + ITEM_FIELDS_MAX;
+    let mut out = Zeroizing::new(Vec::with_capacity(capacity));
     put_bytes_field(&mut out, PARAM_SECRET, item.secret.expose());
-    put_bytes_field(&mut out, PARAM_NAME, name(item).as_bytes());
+    put_bytes_field(&mut out, PARAM_NAME, name.as_bytes());
     put_bytes_field(&mut out, PARAM_ISSUER, item.issuer.as_bytes());
     let algorithm = match item.spec.digest() {
         Digest::Sha1 => 1,

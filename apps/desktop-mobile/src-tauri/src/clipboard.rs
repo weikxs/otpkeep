@@ -4,11 +4,20 @@
 //! One clear is pending at a time, for the code copied last: copying again moves its deadline, so copying
 //! the same code twice keeps it for the full time after the second copy. When the app quits, the pending
 //! code is cleared at once rather than left behind.
+//!
+//! One worker thread owns the system clipboard for the life of the app: it writes every code and clears it.
+//! On X11 and Wayland the owner of a selection serves it to other apps; a clipboard handle dropped right
+//! after writing would hand the code to the clipboard manager (and so into its history) or lose it, so the
+//! handle stays open until the code is cleared.
 
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
+
+/// How long quitting waits for the worker to clear the pending code.
+const QUIT_PATIENCE: Duration = Duration::from_secs(2);
 
 /// The system clipboard, or a stand-in in tests.
 pub trait Board {
@@ -23,7 +32,8 @@ pub trait Board {
     fn clear(&mut self);
 }
 
-/// Opens the clipboard each time it is needed; `None` when it cannot be opened.
+/// Opens the clipboard; `None` when it cannot be opened. Called on the worker thread, which keeps the
+/// board it returns.
 pub type OpenBoard = Arc<dyn Fn() -> Option<Box<dyn Board>> + Send + Sync>;
 
 /// The code to clear and when.
@@ -35,8 +45,6 @@ struct Pending {
 #[derive(Default)]
 struct Slot {
     pending: Option<Pending>,
-    /// The thread that clears has been started.
-    worker: bool,
 }
 
 impl Slot {
@@ -68,9 +76,22 @@ fn clear_if_ours(board: &mut dyn Board, code: &str) {
     }
 }
 
+/// What the worker is asked to do.
+enum Job {
+    Copy {
+        code: Zeroizing<String>,
+        after: Option<Duration>,
+        done: mpsc::Sender<Result<(), arboard::Error>>,
+    },
+    ClearNow {
+        done: mpsc::Sender<()>,
+    },
+}
+
 /// Copies codes and clears them later.
 pub struct Clipboard {
-    shared: Arc<(Mutex<Slot>, Condvar)>,
+    /// The way to the worker, started on the first copy.
+    jobs: Mutex<Option<mpsc::Sender<Job>>>,
     open: OpenBoard,
 }
 
@@ -88,13 +109,13 @@ impl Clipboard {
     /// A clipboard opened by `open`.
     pub fn with(open: OpenBoard) -> Self {
         Self {
-            shared: Arc::new((Mutex::new(Slot::default()), Condvar::new())),
+            jobs: Mutex::new(None),
             open,
         }
     }
 
-    fn slot(&self) -> MutexGuard<'_, Slot> {
-        self.shared.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn jobs(&self) -> MutexGuard<'_, Option<mpsc::Sender<Job>>> {
+        self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Puts `code` on the clipboard and clears it after `after`, unless something else was copied meanwhile;
@@ -108,61 +129,112 @@ impl Clipboard {
         code: Zeroizing<String>,
         after: Option<Duration>,
     ) -> Result<(), arboard::Error> {
-        let mut board = (self.open)().ok_or(arboard::Error::ClipboardNotSupported)?;
-        board.put(&code)?;
-        let now = Instant::now();
-        let mut slot = self.slot();
-        slot.arm(after.map(|_| code), now + after.unwrap_or_default());
-        if slot.pending.is_some() && !slot.worker {
-            slot.worker = self.start_worker();
-        }
-        drop(slot);
-        self.shared.1.notify_all();
-        Ok(())
+        let (done, outcome) = mpsc::channel();
+        self.send(Job::Copy { code, after, done })?;
+        outcome
+            .recv()
+            .unwrap_or(Err(arboard::Error::ClipboardNotSupported))
     }
 
     /// Clears the pending code now if the clipboard still holds it; for when the app quits.
     pub fn clear_now(&self) {
-        let pending = self.slot().pending.take();
-        if let (Some(pending), Some(mut board)) = (pending, (self.open)()) {
-            clear_if_ours(board.as_mut(), &pending.code);
+        let Some(jobs) = self.jobs().clone() else {
+            return; // Nothing was ever copied.
+        };
+        let (done, cleared) = mpsc::channel();
+        if jobs.send(Job::ClearNow { done }).is_ok() {
+            let _ = cleared.recv_timeout(QUIT_PATIENCE);
         }
     }
 
-    /// Starts the one thread that clears codes when they are due; whether it runs.
-    fn start_worker(&self) -> bool {
-        let shared = Arc::clone(&self.shared);
+    /// Hands `job` to the worker, starting it when needed.
+    fn send(&self, job: Job) -> Result<(), arboard::Error> {
+        let mut jobs = self.jobs();
+        if jobs.is_none() {
+            *jobs = Some(self.start_worker()?);
+        }
+        let Some(sender) = jobs.as_ref() else {
+            return Err(arboard::Error::ClipboardNotSupported);
+        };
+        if sender.send(job).is_err() {
+            // The worker is gone; the next copy starts a new one.
+            *jobs = None;
+            return Err(arboard::Error::ClipboardNotSupported);
+        }
+        Ok(())
+    }
+
+    /// Starts the one thread that owns the clipboard.
+    fn start_worker(&self) -> Result<mpsc::Sender<Job>, arboard::Error> {
+        let (sender, jobs) = mpsc::channel();
         let open = Arc::clone(&self.open);
         std::thread::Builder::new()
-            .name("clipboard-clear".to_owned())
-            .spawn(move || clear_when_due(&shared, &open))
-            .is_ok()
+            .name("clipboard".to_owned())
+            .spawn(move || serve(&jobs, &open))
+            .map_err(|_| arboard::Error::ClipboardNotSupported)?;
+        Ok(sender)
     }
 }
 
-/// Waits for each pending code's deadline and clears it; runs for the life of the app.
-fn clear_when_due(shared: &(Mutex<Slot>, Condvar), open: &OpenBoard) {
-    let (lock, ready) = shared;
-    let mut slot = lock.lock().unwrap_or_else(PoisonError::into_inner);
+/// Writes codes, and clears each when it is due; runs until the app drops its `Clipboard`.
+fn serve(jobs: &mpsc::Receiver<Job>, open: &OpenBoard) {
+    let mut board: Option<Box<dyn Board>> = None;
+    let mut slot = Slot::default();
     loop {
         if let Some(code) = slot.take_due(Instant::now()) {
-            drop(slot);
-            if let Some(mut board) = open() {
-                clear_if_ours(board.as_mut(), &code);
+            if let Some(board) = board.as_deref_mut() {
+                clear_if_ours(board, &code);
             }
-            slot = lock.lock().unwrap_or_else(PoisonError::into_inner);
             continue;
         }
-        slot = match slot.wait(Instant::now()) {
-            Some(wait) => {
-                ready
-                    .wait_timeout(slot, wait)
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .0
-            }
-            None => ready.wait(slot).unwrap_or_else(PoisonError::into_inner),
+        let next = match slot.wait(Instant::now()) {
+            Some(wait) => jobs.recv_timeout(wait),
+            None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
+        let job = match next {
+            Ok(job) => job,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        match job {
+            Job::Copy { code, after, done } => {
+                let outcome = copy(&mut board, open, &code);
+                if outcome.is_ok() {
+                    slot.arm(
+                        after.map(|_| code),
+                        Instant::now() + after.unwrap_or_default(),
+                    );
+                }
+                let _ = done.send(outcome);
+            }
+            Job::ClearNow { done } => {
+                if let (Some(pending), Some(board)) = (slot.pending.take(), board.as_deref_mut()) {
+                    clear_if_ours(board, &pending.code);
+                }
+                let _ = done.send(());
+            }
+        }
     }
+}
+
+/// Writes `code` with the kept board, opening it first when needed.
+fn copy(
+    board: &mut Option<Box<dyn Board>>,
+    open: &OpenBoard,
+    code: &str,
+) -> Result<(), arboard::Error> {
+    if board.is_none() {
+        *board = open();
+    }
+    let Some(opened) = board.as_deref_mut() else {
+        return Err(arboard::Error::ClipboardNotSupported);
+    };
+    let outcome = opened.put(code);
+    if outcome.is_err() {
+        // A broken connection (the display server restarted, say) is opened afresh next time.
+        *board = None;
+    }
+    outcome
 }
 
 struct SystemBoard(arboard::Clipboard);
@@ -177,8 +249,21 @@ impl Board for SystemBoard {
     }
 
     fn clear(&mut self) {
-        let _ = self.0.clear();
+        clear_board(&mut self.0);
     }
+}
+
+/// Empties the clipboard. On X11 and Wayland the code is first replaced with an empty text, so the copy
+/// kept to serve other apps is gone too, not just the selection's owner.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn clear_board(clipboard: &mut arboard::Clipboard) {
+    let _ = write_hidden(clipboard, "");
+    let _ = clipboard.clear();
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn clear_board(clipboard: &mut arboard::Clipboard) {
+    let _ = clipboard.clear();
 }
 
 #[cfg(target_os = "macos")]
@@ -198,9 +283,11 @@ fn write_hidden(clipboard: &mut arboard::Clipboard, code: &str) -> Result<(), ar
         .text(code)
 }
 
+/// Marks the text as a password (`x-kde-passwordManagerHint`), which clipboard managers skip.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn write_hidden(clipboard: &mut arboard::Clipboard, code: &str) -> Result<(), arboard::Error> {
-    clipboard.set_text(code)
+    use arboard::SetExtLinux;
+    clipboard.set().exclude_from_history().text(code)
 }
 
 #[cfg(test)]

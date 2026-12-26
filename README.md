@@ -152,8 +152,8 @@ every day, so the two do not hold the same accounts. Memory is the "Physical foo
 `vmmap --summary <pid>`, summed over the app's own processes (including any `com.apple.WebKit.*` it started); CPU
 is the average over 30–60 seconds from `ps` CPU time. With a master password, typing it in the macOS password
 dialog makes macOS start its AutoFill service (about 14 MB, owned by the system, shared with other apps); with the
-default keychain mode no password is typed and it does not start. To reproduce, start OTPKeep with a throwaway
-data folder (`OTPKEEP_DATA_DIR=/tmp/otpkeep-demo OTPKEEP_KEYSTORE=memory`), import demo accounts with
+default keychain mode no password is typed and it does not start. To reproduce, start a development build of OTPKeep
+with a throwaway data folder (`OTPKEEP_DATA_DIR=/tmp/otpkeep-demo OTPKEEP_KEYSTORE=memory`), import demo accounts with
 `otpkeep import`, leave it in the menu bar for a minute, and run `vmmap --summary` on its process.
 
 <!-- /PERFORMANCE -->
@@ -346,7 +346,7 @@ time one is made, so OTPKeep does not show one until you press **Generate**; oth
 
 ### Browser management page
 
-Choose **Manage in the browser** from the menu. OTPKeep serves the page on `127.0.0.1` with a one-time link; the session ends when the tab closes or after 45 seconds without it.
+Choose **Manage in the browser** from the menu. OTPKeep serves the page on `127.0.0.1` with a one-time link that works once, within 20 seconds; the session ends when the tab closes or after 45 seconds without it, and after 15 minutes without you using the page. While the page is open, the menu offers **Browser page is open — Close**, which ends it without quitting OTPKeep. If a link is opened a second time, OTPKeep ends the session and tells you, since someone else may have used it first.
 You can rename accounts, write notes, set or clear each account's shortcut, and copy codes (OTPKeep writes the clipboard itself).
 
 ### Importing and exporting
@@ -417,6 +417,7 @@ protocol and the security notes are in **[Using OTPKeep from scripts](docs/scrip
 | **Where** | macOS `~/Library/Application Support/OTPKeep` · Windows `%LOCALAPPDATA%\OTPKeep` · Linux `$XDG_DATA_HOME/otpkeep` (default `~/.local/share/otpkeep`); `OTPKEEP_DATA_DIR` overrides it |
 | **Encryption at rest** | XChaCha20-Poly1305; the key is kept in the system keychain (Keychain, Credential Manager, Secret Service), or derived from an optional master password with Argon2id |
 | **Backups** | encrypted with a separate backup password |
+| **Deleting** | a deleted account stays in the trash for 30 days; deleting it for good (or the trash emptying itself) removes it from `vault.okv` and from the previous copy `vault.okv.prev`. What can still hold it for a while, all encrypted with the same key: the one backup made before a pairing replaced this device's accounts (`backups/pre-pairing-*.okv`; add its accounts back with `otpkeep import <file>`; removed 30 days after it was written, or when the next pairing makes a new one), and a damaged file set aside as `*.damaged-*` (removed 30 days after it was set aside). Files are deleted, not overwritten: disks may keep old blocks |
 | **Sync** | Noise XX (X25519, ChaCha20-Poly1305, BLAKE2s) between Ed25519 device identities; the one-time code is checked with SPAKE2, so a recorded session cannot be brute-forced offline |
 | **Clipboard** | copied codes are kept out of clipboard history apps and cleared 30 seconds (adjustable) after the last copy, or when OTPKeep quits, only if the clipboard still holds that code |
 | **Network** | none, except local-network / Bluetooth sync while you have a window open, and the management page on `127.0.0.1` |

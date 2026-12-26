@@ -4,11 +4,11 @@
 //! then calls this to compute the results both sides commit. Nothing is written unless everything succeeds.
 
 use keep_vault::history::HistoryField;
-use keep_vault::{DeviceId, EntryId, Hlc, VaultDoc};
+use keep_vault::{DeviceId, EntryId, Hlc, Tombstone, VaultDoc};
 
 use crate::digest::{PeerClock, check_peer_clock, state_digest};
 use crate::housekeeping::dedupe;
-use crate::membership::{membership, merge_events};
+use crate::membership::{membership, merge_events, merge_member_events};
 use crate::merge::merge;
 
 /// Why a session stopped. Neither side changes anything.
@@ -101,7 +101,10 @@ pub fn share_membership(opener: &VaultDoc, joiner: &VaultDoc) -> (VaultDoc, Vaul
         if let (Some(group), Some(other)) = (doc.group.as_mut(), theirs.group.as_ref())
             && group.group_id == other.group_id
         {
-            group.events = merge_events(&group.group_id, &group.events, &other.events);
+            let merged =
+                merge_member_events(&group.group_id, group.anchor, &group.events, &other.events);
+            group.events = merged.events;
+            group.needs_repair |= merged.overflow;
         }
         doc
     };
@@ -122,7 +125,7 @@ fn check_members(
         return Err(SyncStop::OtherGroup);
     }
     let group = keep_vault::SyncGroup {
-        events: merge_events(&ours.group_id, &ours.events, &theirs.events),
+        events: merge_events(&ours.group_id, ours.anchor, &ours.events, &theirs.events),
         ..ours.clone()
     };
     let members = membership(&group);
@@ -160,6 +163,34 @@ pub(crate) fn with_presence(mut doc: VaultDoc, devices: &[DeviceId], stamp: Hlc)
         }
     }
     doc.clock = doc.clock.max(stamp);
+    doc
+}
+
+/// `doc` with `peer` removed from the holders of every tombstone it has not been seen to hold.
+///
+/// The merge records both devices of a session as holding every tombstone, and both sides compare that state.
+/// But the other device holds a tombstone it receives only once it has saved the result, which may never
+/// happen (it quits, crashes or cannot write). Counting it anyway would let this device clear the tombstone
+/// later while the other still holds the deleted entry, which would then come back. So the other device counts
+/// only for tombstones it sent itself (`theirs`), or that a state from either side already showed it holding;
+/// its holding of the rest is learned at a later sync, from its own saved state.
+pub(crate) fn held_by_peer_only_if_seen(
+    mut doc: VaultDoc,
+    peer: DeviceId,
+    ours: &[Tombstone],
+    theirs: &[Tombstone],
+) -> VaultDoc {
+    for tomb in &mut doc.tombstones {
+        let same = |t: &&Tombstone| t.entry == tomb.entry && t.stamp == tomb.stamp;
+        let seen = theirs.iter().any(|t| same(&t))
+            || ours
+                .iter()
+                .filter(same)
+                .any(|t| t.acked_by.contains(&peer.0));
+        if !seen {
+            tomb.acked_by.retain(|device| *device != peer.0);
+        }
+    }
     doc
 }
 

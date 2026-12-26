@@ -85,8 +85,8 @@ function Entries({ api, text, isMac, onLost }: EntriesProps) {
   );
 
   const load = useCallback(
-    (q: string) =>
-      api.entries(q).then(
+    (q: string, refresh = false) =>
+      api.entries(q, refresh).then(
         (found) => {
           setOffset(found.nowMs - Date.now());
           setNow(Date.now());
@@ -109,8 +109,9 @@ function Entries({ api, text, isMac, onLost }: EntriesProps) {
   }, []);
   const coreNow = now + offset;
   const expired = entries?.some((e) => e.validUntilMs !== undefined && e.validUntilMs <= coreNow) ?? false;
+  // Not the person's doing: it must not keep an idle session open.
   useEffect(() => {
-    if (expired) void load(query);
+    if (expired) void load(query, true);
   }, [expired, load, query]);
 
   useEffect(() => {

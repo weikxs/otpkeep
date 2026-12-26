@@ -8,7 +8,7 @@ use std::time::Duration;
 use keep_vault::{SyncGroup, VaultDoc};
 use tokio::time::timeout;
 
-use super::pair_open::{LINGER, receive_data, send_data};
+use super::pair_open::{LINGER, send_data};
 use super::peer::PeerInfo;
 use crate::channel::PROTOCOL_VERSION;
 use crate::channel::code::{CodeCheck, CodeError, Secret, confirm_code};
@@ -18,9 +18,9 @@ use crate::channel::noise::{Channel, ChannelError, Purpose, connect_noise};
 use crate::group::join_group;
 use crate::identity::{NewDevice, full_fingerprint, short_fingerprint, verify_dx_cert};
 use crate::lan::window::Timers;
-use crate::membership::membership;
+use crate::membership::{bound_group_id, event_id, is_root, membership, merge_member_events};
 use crate::session::data::Data;
-use crate::session::exchange::{Exchanged, SessionError, exchange_as_joiner};
+use crate::session::exchange::{Exchanged, SessionError, exchange_as_joiner, receive_group};
 use crate::transport::{BoxLink, Route};
 
 /// Extra time allowed beyond the opener's own timer, for the network.
@@ -125,9 +125,11 @@ pub async fn join_pair<D: Future<Output = Option<JoinMode>>>(
         Ok(Err(CodeError::Stopped(code))) => return JoinPairOutcome::Stopped(code),
         _ => return JoinPairOutcome::Lost,
     };
+    // The group is not known yet, so the opener's name is only what it says in its introduction.
     let peer = PeerInfo {
         device: opener.device,
         lan_name: opener.lan_name.clone(),
+        name_verified: false,
         platform: opener.platform,
         fingerprint: full_fingerprint(opener.device),
     };
@@ -141,13 +143,13 @@ pub async fn join_pair<D: Future<Output = Option<JoinMode>>>(
     if let Err(outcome) = wait_for_agreed(&mut channel, confirm_wait).await {
         return outcome;
     }
-    let group = match receive_data(&mut channel).await {
-        Ok(Data::Events(group_doc)) => match group_doc.group {
-            Some(group) => group,
-            None => return stop(&mut channel, ErrorCode::Protocol).await,
-        },
-        Ok(_) => return stop(&mut channel, ErrorCode::Protocol).await,
-        Err(code) => return JoinPairOutcome::Stopped(code),
+    let group = match receive_group(&mut channel).await {
+        Ok(group) => group,
+        Err(SessionError::Stopped(code)) => return JoinPairOutcome::Stopped(code),
+        Err(_) => return JoinPairOutcome::Lost,
+    };
+    let Some(group) = verified_group(group) else {
+        return stop(&mut channel, ErrorCode::RepairNeeded).await;
     };
     if !opener_belongs(&group, &opener, channel.remote_static()) {
         return stop(&mut channel, ErrorCode::NotInGroup).await;
@@ -178,14 +180,42 @@ pub async fn join_pair<D: Future<Output = Option<JoinMode>>>(
             result: Box::new(result),
             replaced,
         },
-        Err(SessionError::Stopped(code)) => JoinPairOutcome::Stopped(code),
-        Err(SessionError::Removed { .. }) => JoinPairOutcome::Stopped(ErrorCode::Removed),
+        Err(SessionError::Stopped(code) | SessionError::Removed { code, .. }) => {
+            JoinPairOutcome::Stopped(code)
+        }
         Err(SessionError::Lost) => JoinPairOutcome::Lost,
     }
 }
 
+/// The group the opener sent, keeping only the events that check out: valid signatures and certificates, and
+/// parents that lead back to the group's root. `None` for a group without a root (the old format, which an
+/// opener of this version never sends), whose id is not bound to the founder that roots it, or that needs a
+/// new pairing.
+pub(super) fn verified_group(group: SyncGroup) -> Option<SyncGroup> {
+    let anchor = group.anchor?;
+    let root = group
+        .events
+        .iter()
+        .find(|e| is_root(&group.group_id, e) && event_id(&group.group_id, e) == anchor)?;
+    if bound_group_id(root.author, &group.tag_key) != group.group_id {
+        return None;
+    }
+    if group.needs_repair {
+        return None;
+    }
+    let merged = merge_member_events(&group.group_id, Some(anchor), &[], &group.events);
+    if merged.overflow {
+        return None;
+    }
+    let events = merged.events;
+    if events.len() != group.events.len() {
+        tracing::warn!("the opener sent membership events that do not check out");
+    }
+    Some(SyncGroup { events, ..group })
+}
+
 /// The opener is a member of the group it sent, and its certificate binds the key it used in the handshake.
-fn opener_belongs(group: &SyncGroup, opener: &Hello, remote_static: [u8; 32]) -> bool {
+pub(super) fn opener_belongs(group: &SyncGroup, opener: &Hello, remote_static: [u8; 32]) -> bool {
     let Some(cert) = opener.dx_cert else {
         return false;
     };

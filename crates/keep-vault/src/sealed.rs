@@ -13,7 +13,7 @@ use std::fmt;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use ciborium::Value;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::codec::{MapReader, as_fixed, as_u64, extra_pairs, int};
 use crate::model::Extra;
@@ -108,14 +108,42 @@ impl SealedHeader {
 }
 
 /// The 256-bit key that encrypts this device's files. Wiped on drop; `Debug` never shows it.
+///
+/// The bytes live on the heap and are written there directly, so moving a key never leaves a copy behind on
+/// the stack.
 #[derive(Clone)]
-pub struct DataKey(Zeroizing<[u8; KEY_LEN]>);
+pub struct DataKey(Box<[u8; KEY_LEN]>);
 
 impl DataKey {
     /// Wraps existing key bytes, for example from the keystore.
     #[must_use]
     pub fn from_bytes(bytes: [u8; KEY_LEN]) -> Self {
-        Self(Zeroizing::new(bytes))
+        Self(Box::new(bytes))
+    }
+
+    /// Copies a key out of a longer secret buffer without an intermediate copy. `None` unless `bytes` is
+    /// exactly one key long.
+    #[must_use]
+    pub fn from_slice(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != KEY_LEN {
+            return None;
+        }
+        let mut key = Self::zeroed();
+        key.0.copy_from_slice(bytes);
+        Some(key)
+    }
+
+    /// Fills a new key in place with `fill`; on failure the partial key is wiped.
+    pub(crate) fn filled_with<E>(
+        fill: impl FnOnce(&mut [u8; KEY_LEN]) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let mut key = Self::zeroed();
+        fill(&mut key.0)?;
+        Ok(key)
+    }
+
+    fn zeroed() -> Self {
+        Self(Box::new([0u8; KEY_LEN]))
     }
 
     /// A new random key from the operating system.
@@ -124,15 +152,19 @@ impl DataKey {
     ///
     /// Returns [`SealError::RandomUnavailable`] when the system random source fails.
     pub fn generate() -> Result<Self, SealError> {
-        let mut bytes = Zeroizing::new([0u8; KEY_LEN]);
-        getrandom::fill(&mut *bytes).map_err(|_| SealError::RandomUnavailable)?;
-        Ok(Self(bytes))
+        Self::filled_with(|bytes| getrandom::fill(bytes).map_err(|_| SealError::RandomUnavailable))
     }
 
     /// The raw key. Callers must not log or persist it unprotected.
     #[must_use]
     pub fn expose(&self) -> &[u8; KEY_LEN] {
         &self.0
+    }
+}
+
+impl Drop for DataKey {
+    fn drop(&mut self) {
+        (*self.0).zeroize();
     }
 }
 

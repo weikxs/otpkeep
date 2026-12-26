@@ -5,10 +5,11 @@ use keep_sync::group::{
     DeviceRow, GroupError, Staleness, device_rows, found_group, identity_of, leave_group,
     remove_member, rename_self,
 };
+use keep_sync::housekeeping::prune_settled_tombstones;
 use keep_sync::identity::{DeviceIdentity, short_fingerprint};
 use keep_sync::merge::merge;
 use keep_vault::history::HistoryField;
-use keep_vault::{DeviceId, EntryId, Platform, VaultDoc};
+use keep_vault::{EntryId, Platform, VaultDoc};
 use serde::Serialize;
 
 use super::{Core, CoreError, Vault};
@@ -16,6 +17,10 @@ use super::{Core, CoreError, Vault};
 /// This device and the members of its group, for the sync page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts the sync page shows"
+)]
 pub struct GroupView {
     pub in_group: bool,
     /// This device's name, short and full fingerprint (only in a group).
@@ -26,6 +31,8 @@ pub struct GroupView {
     pub full: bool,
     /// Whether this device has entries (joining then merges or replaces them).
     pub has_entries: bool,
+    /// The group was made by an earlier version: it no longer syncs; leave it and pair again.
+    pub needs_repair: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -90,6 +97,7 @@ impl Core {
                     devices: Vec::new(),
                     full: false,
                     has_entries: false,
+                    needs_repair: false,
                 });
             }
             Vault::Open { service, .. } => service.doc(),
@@ -103,6 +111,7 @@ impl Core {
                 devices: Vec::new(),
                 full: false,
                 has_entries,
+                needs_repair: false,
             });
         }
         let rows = device_rows(doc, now).map_err(group_error)?;
@@ -117,6 +126,7 @@ impl Core {
             devices,
             full,
             has_entries,
+            needs_repair: keep_sync::group::needs_repair(doc),
         })
     }
 
@@ -164,18 +174,33 @@ impl Core {
         &mut self,
         doc: VaultDoc,
         overwritten: &[(EntryId, HistoryField, String)],
-        participants: &[DeviceId],
     ) -> Result<(), CoreError> {
         let base = self.session_base.take();
+        let now = (self.clock)();
         let service = self.writable()?;
         let current = service.doc();
-        // The result goes first: it carries the group and this device's keys a pairing has just made.
+        // The result goes first: it carries the group and this device's keys a pairing has just made. No device
+        // is newly recorded as holding a tombstone here: the session already recorded what it could confirm.
         let doc = if base == Some(current.clock) {
             doc
         } else {
-            merge(&doc, current, participants)
+            merge(&doc, current, &[])
         };
+        // Last, so a merge with the current data cannot bring a cleared tombstone back.
+        let doc = prune_settled_tombstones(&doc, now);
         Ok(service.commit_synced(doc, overwritten)?)
+    }
+
+    /// Saves what a running session must not lose (a pairing's new join), merged into the current data. The
+    /// session's own result is merged with the current data again when it ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError`] when it cannot be saved.
+    pub fn save_during_session(&mut self, doc: &VaultDoc) -> Result<(), CoreError> {
+        let service = self.writable()?;
+        let merged = merge(service.doc(), doc, &[]);
+        Ok(service.commit_synced(merged, &[])?)
     }
 
     /// Writes an encrypted copy of the current data before pairing replaces it.

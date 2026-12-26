@@ -1,12 +1,19 @@
 #![no_main]
 //! Search queries never panic, and every highlight lies inside its field.
-use libfuzzer_sys::fuzz_target;
 use keep_find::{FieldKind, FindContext, FindIndex};
 use keep_passcode::{CodeSpec, SecretKey};
 use keep_vault::{DeviceTag, Entry, EntryId, Extra, Field, Hlc, KeyMaterial};
+use libfuzzer_sys::fuzz_target;
 
 fn field<T>(value: T) -> Field<T> {
-    Field { value, stamp: Hlc { wall_ms: 1, logical: 0, device: DeviceTag([0; 8]) } }
+    Field {
+        value,
+        stamp: Hlc {
+            wall_ms: 1,
+            logical: 0,
+            device: DeviceTag([0; 8]),
+        },
+    }
 }
 
 fuzz_target!(|input: (&str, &str, &str)| {

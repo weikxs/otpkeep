@@ -7,11 +7,21 @@ rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Honour OTPKEEP_KEYSTORE=memory in a release build, for checks that run release binaries against throwaway
+# data. Debug builds always honour it; shipped builds must not enable this.
+test-switches = []
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2"
 zeroize = "1.9"
+
+# Who is at the other end of the scripts' socket: `SO_PEERCRED` on Linux, `getpeereid` elsewhere (safe wrappers;
+# the workspace forbids `unsafe`).
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["socket", "user"] }
 
 # Each desktop platform's own credential store behind keyring-core. On Linux the libdbus-based Secret Service
 # store is used rather than the zbus one, whose dependencies are unmaintained (RUSTSEC-2026-0370, -0371).

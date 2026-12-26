@@ -5,6 +5,8 @@
 //! keys are rejected instead: dropping part of a secret's definition would silently change its codes, so any
 //! change there needs a new format version.
 
+use std::collections::HashSet;
+
 use ciborium::Value;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -134,17 +136,17 @@ fn decode_doc(value: &mut Value) -> Result<VaultDoc, DecodeError> {
         return Err(DecodeError::UnsupportedFormat(format));
     }
     let vault_id = as_array16(map.required(KEY_VAULT_ID, "vault.id")?, "vault.id")?;
-    let entries = as_array(map.required(KEY_ENTRIES, "vault.entries")?, "vault.entries")?
-        .iter_mut()
-        .map(entry::entry_from_value)
-        .collect::<Result<_, _>>()?;
-    let tombstones = as_array(
-        map.required(KEY_TOMBSTONES, "vault.tombstones")?,
-        "vault.tombstones",
-    )?
-    .iter_mut()
-    .map(entry::tombstone_from_value)
-    .collect::<Result<_, _>>()?;
+    let entries = decode_items(
+        &mut as_array(map.required(KEY_ENTRIES, "vault.entries")?, "vault.entries")?,
+        entry::entry_from_value,
+    )?;
+    let tombstones = decode_items(
+        &mut as_array(
+            map.required(KEY_TOMBSTONES, "vault.tombstones")?,
+            "vault.tombstones",
+        )?,
+        entry::tombstone_from_value,
+    )?;
     let clock = entry::hlc_from_value(&map.required(KEY_CLOCK, "vault.clock")?)?;
     let device_tag = DeviceTag(as_fixed(
         map.required(KEY_DEVICE_TAG, "vault.device_tag")?,
@@ -170,26 +172,46 @@ fn decode_doc(value: &mut Value) -> Result<VaultDoc, DecodeError> {
     })
 }
 
-/// Reads a CBOR map with integer keys, taking fields out as they are used.
+/// The most fields a map in a sealed file may have. Every map this version writes has fewer than 20; the
+/// bound keeps a damaged or forged file from making decoding slow.
+const MAX_MAP_FIELDS: usize = 256;
+
+/// Reads a CBOR map with integer keys, taking fields out as they are used. Fields still in it when it is
+/// dropped, for example because decoding stopped at an invalid field, are wiped.
 pub(crate) struct MapReader {
     pairs: Vec<(u64, Value)>,
 }
 
 impl MapReader {
-    /// Takes the map out of `value`, leaving `Null` behind.
+    /// Takes the map out of `value`, leaving `Null` behind. Duplicate or non-integer keys, or more than
+    /// [`MAX_MAP_FIELDS`] fields, make it invalid; whatever was taken is wiped then.
     pub(crate) fn take(value: &mut Value, name: &'static str) -> Result<Self, DecodeError> {
-        let Value::Map(raw) = std::mem::replace(value, Value::Null) else {
-            return Err(DecodeError::Invalid(name));
-        };
-        let mut pairs = Vec::with_capacity(raw.len());
-        for (key, field) in raw {
-            let key = as_u64(key, name)?;
-            if pairs.iter().any(|(seen, _)| *seen == key) {
+        let raw = match std::mem::replace(value, Value::Null) {
+            Value::Map(raw) if raw.len() <= MAX_MAP_FIELDS => raw,
+            mut other => {
+                wipe(&mut other);
                 return Err(DecodeError::Invalid(name));
             }
-            pairs.push((key, field));
+        };
+        let mut seen = HashSet::with_capacity(raw.len());
+        let mut reader = Self {
+            pairs: Vec::with_capacity(raw.len()),
+        };
+        let mut valid = true;
+        for (mut key, mut field) in raw {
+            if let Some(k) = integer_key(&key).filter(|k| seen.insert(*k)) {
+                reader.pairs.push((k, field));
+            } else {
+                valid = false;
+                wipe(&mut key);
+                wipe(&mut field);
+            }
         }
-        Ok(Self { pairs })
+        if valid {
+            Ok(reader)
+        } else {
+            Err(DecodeError::Invalid(name))
+        }
     }
 
     pub(crate) fn optional(&mut self, key: u64) -> Option<Value> {
@@ -202,19 +224,42 @@ impl MapReader {
     }
 
     /// What is left: kept as unknown fields.
-    pub(crate) fn into_extra(self) -> Extra {
-        self.pairs.into_iter().collect()
+    pub(crate) fn into_extra(mut self) -> Extra {
+        std::mem::take(&mut self.pairs).into_iter().collect()
     }
 
     /// What is left must be nothing.
-    pub(crate) fn finish(mut self, name: &'static str) -> Result<(), DecodeError> {
+    pub(crate) fn finish(self, name: &'static str) -> Result<(), DecodeError> {
         if self.pairs.is_empty() {
             Ok(())
         } else {
-            self.pairs.iter_mut().for_each(|(_, v)| wipe(v));
             Err(DecodeError::Invalid(name))
         }
     }
+}
+
+impl Drop for MapReader {
+    fn drop(&mut self) {
+        self.pairs.iter_mut().for_each(|(_, v)| wipe(v));
+    }
+}
+
+fn integer_key(key: &Value) -> Option<u64> {
+    match key {
+        Value::Integer(n) => u64::try_from(*n).ok(),
+        _ => None,
+    }
+}
+
+/// Decodes every item of a CBOR array with `decode`, which takes what it reads out of each item. The items
+/// are wiped afterwards whether or not decoding succeeded, so an error part-way leaves no secrets behind.
+pub(crate) fn decode_items<T>(
+    items: &mut [Value],
+    decode: impl FnMut(&mut Value) -> Result<T, DecodeError>,
+) -> Result<Vec<T>, DecodeError> {
+    let result = items.iter_mut().map(decode).collect();
+    items.iter_mut().for_each(wipe);
+    result
 }
 
 pub(crate) fn int(n: u64) -> Value {
@@ -239,7 +284,10 @@ pub(crate) fn as_u64(value: Value, name: &'static str) -> Result<u64, DecodeErro
 fn as_array(value: Value, name: &'static str) -> Result<Vec<Value>, DecodeError> {
     match value {
         Value::Array(items) => Ok(items),
-        _ => Err(DecodeError::Invalid(name)),
+        mut other => {
+            wipe(&mut other);
+            Err(DecodeError::Invalid(name))
+        }
     }
 }
 
@@ -252,8 +300,14 @@ pub(crate) fn as_fixed<const N: usize>(
     name: &'static str,
 ) -> Result<[u8; N], DecodeError> {
     match value {
-        Value::Bytes(bytes) => bytes.try_into().map_err(|_| DecodeError::Invalid(name)),
-        _ => Err(DecodeError::Invalid(name)),
+        Value::Bytes(bytes) => bytes.try_into().map_err(|mut wrong: Vec<u8>| {
+            wrong.zeroize();
+            DecodeError::Invalid(name)
+        }),
+        mut other => {
+            wipe(&mut other);
+            Err(DecodeError::Invalid(name))
+        }
     }
 }
 

@@ -25,8 +25,8 @@ use crate::group::{GroupError, admit};
 use crate::identity::full_fingerprint;
 use crate::lan::window::{CloseReason, Timers, WindowKind};
 use crate::membership::membership;
-use crate::session::data::{Data, partial};
-use crate::session::exchange::{Exchanged, SessionError, exchange_as_opener};
+use crate::session::data::Data;
+use crate::session::exchange::{Exchanged, SessionError, exchange_as_opener, send_group};
 use crate::transport::{Acceptor, BoxLink};
 
 /// How long to wait for the other side to close after the last message.
@@ -66,7 +66,14 @@ pub struct PairWindow {
     pub wait_ms: u64,
     /// The session timers.
     pub timers: Timers,
+    /// Saves the state with the new device's join before the join leaves this device; `false` when it
+    /// cannot be saved, which cancels the pairing. Otherwise a lost save after the other side kept the join
+    /// would make this device's next event a fork.
+    pub persist: PersistDoc,
 }
+
+/// Saves a state durably; `false` when it could not.
+pub type PersistDoc = Arc<dyn Fn(&VaultDoc) -> bool + Send + Sync>;
 
 /// Runs a pairing window until it closes.
 pub async fn run_pair_window<A: Send>(
@@ -142,9 +149,11 @@ async fn serve(
         Err(_) => return report(Progress::Dropped).await,
     };
     report(Progress::CodePassed).await;
+    // Not a member yet: its name is only what it says in its introduction.
     let peer = PeerInfo {
         device: hello.device,
         lan_name: hello.lan_name.clone(),
+        name_verified: false,
         platform: hello.platform,
         fingerprint: full_fingerprint(hello.device),
     };
@@ -200,11 +209,10 @@ async fn pair<F: std::future::Future<Output = ()>>(
     }
     report(Progress::Agreed).await;
     let doc = current();
-    let Some(group) = doc.group.clone() else {
+    if doc.group.is_none() {
         return PairOutcome::Stopped(ErrorCode::NotInGroup);
-    };
-    let group_doc = partial(Vec::new(), Vec::new(), Some(group), doc.clock);
-    if send_data(channel, Data::Events(group_doc)).await.is_err() {
+    }
+    if send_group(channel, &doc).await.is_err() {
         return PairOutcome::Stopped(ErrorCode::Cancelled);
     }
     let cert = match receive_data(channel).await {
@@ -227,6 +235,12 @@ async fn pair<F: std::future::Future<Output = ()>>(
             return PairOutcome::Stopped(code);
         }
     };
+    if !(window.persist)(&admitted) {
+        let _ = channel
+            .send(&Message::Error(ErrorCode::Cancelled).encode())
+            .await;
+        return PairOutcome::Stopped(ErrorCode::Cancelled);
+    }
     let _ = events
         .send(OpenerEvent::Exchanging { peer: peer.clone() })
         .await;
@@ -236,8 +250,9 @@ async fn pair<F: std::future::Future<Output = ()>>(
             peer: peer.clone(),
             result: Box::new(result),
         },
-        Err(SessionError::Stopped(code)) => PairOutcome::Stopped(code),
-        Err(SessionError::Removed { .. }) => PairOutcome::Stopped(ErrorCode::Removed),
+        Err(SessionError::Stopped(code) | SessionError::Removed { code, .. }) => {
+            PairOutcome::Stopped(code)
+        }
         Err(SessionError::Lost) => PairOutcome::Stopped(ErrorCode::Cancelled),
     }
 }
@@ -249,6 +264,9 @@ fn check_newcomer(doc: &VaultDoc, hello: &Hello) -> Result<(), ErrorCode> {
         return Err(ErrorCode::VersionMismatch);
     }
     let group = doc.group.as_ref().ok_or(ErrorCode::NotInGroup)?;
+    if group.anchor.is_none() || group.needs_repair {
+        return Err(ErrorCode::RepairNeeded);
+    }
     let members = membership(group);
     if members.is_removed(hello.device) {
         return Err(ErrorCode::Removed);
@@ -269,7 +287,11 @@ fn group_error(error: GroupError) -> ErrorCode {
         GroupError::Removed => ErrorCode::Removed,
         GroupError::AlreadyInGroup => ErrorCode::OtherGroup,
         GroupError::NotInGroup | GroupError::BadCertificate => ErrorCode::NotInGroup,
-        GroupError::Random | GroupError::NotAMember | GroupError::BadName => ErrorCode::Cancelled,
+        GroupError::OldFormat => ErrorCode::RepairNeeded,
+        GroupError::Random
+        | GroupError::NotAMember
+        | GroupError::BadName
+        | GroupError::CannotRecord => ErrorCode::Cancelled,
     }
 }
 

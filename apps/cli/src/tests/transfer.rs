@@ -420,3 +420,66 @@ fn a_read_only_vault_cannot_import() {
         EXIT_READ_ONLY
     );
 }
+
+#[test]
+fn a_pre_pairing_backup_is_restored_with_import() {
+    use keep_vault::open::{Startup, start};
+    use keep_vault::service::VaultService;
+    use keep_vault::store::VaultPaths;
+
+    let dir = temp_dir();
+    let keystore = MemoryKeystore::new();
+    seed(dir.path(), &keystore);
+    let backup = {
+        let Startup::Ready(open) = start(&VaultPaths::new(dir.path()), &keystore, WAIT) else {
+            panic!("the seeded vault opens");
+        };
+        let mut service = VaultService::new(open, || super::NOW_MS);
+        let backup = service.backup_before_pairing().unwrap();
+        // What a pairing with --replace does to this device's entries.
+        let ids: Vec<_> = service.ordered().iter().map(|e| e.id).collect();
+        for id in ids {
+            service.purge(id).unwrap();
+        }
+        backup
+    };
+    assert!(names(dir.path(), &keystore).is_empty());
+
+    let restored = cli(
+        Some(dir.path()),
+        &keystore,
+        &["import", &backup.to_string_lossy(), "--yes"],
+        "",
+    );
+
+    assert_eq!(restored.code, EXIT_OK, "{}", restored.err);
+    assert_eq!(names(dir.path(), &keystore).len(), 4);
+}
+
+#[test]
+fn another_devices_pre_pairing_backup_is_refused() {
+    use keep_vault::open::{Startup, start};
+    use keep_vault::service::VaultService;
+    use keep_vault::store::VaultPaths;
+
+    let (one, other) = (temp_dir(), temp_dir());
+    let (one_keys, other_keys) = (MemoryKeystore::new(), MemoryKeystore::new());
+    seed(one.path(), &one_keys);
+    cli(Some(other.path()), &other_keys, &["init"], "");
+    let Startup::Ready(open) = start(&VaultPaths::new(one.path()), &one_keys, WAIT) else {
+        panic!("the seeded vault opens");
+    };
+    let backup = VaultService::new(open, || super::NOW_MS)
+        .backup_before_pairing()
+        .unwrap();
+
+    let refused = cli(
+        Some(other.path()),
+        &other_keys,
+        &["import", &backup.to_string_lossy(), "--yes"],
+        "",
+    );
+
+    assert_eq!(refused.code, EXIT_VAULT_ERROR, "{}", refused.err);
+    assert!(names(other.path(), &other_keys).is_empty());
+}

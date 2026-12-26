@@ -372,6 +372,7 @@ fn event(kind: MemberKind, author: u8, wall_ms: u64) -> MemberEvent {
         kind,
         author: DeviceId([author; 32]),
         stamp: hlc(wall_ms, 0),
+        parents: Vec::new(),
         signature: [author.wrapping_add(1); 64],
     }
 }
@@ -423,6 +424,8 @@ fn sample_group() -> SyncGroup {
         ]
         .into_iter()
         .collect(),
+        anchor: None,
+        needs_repair: false,
         extra: Extra::default(),
     }
 }
@@ -443,6 +446,34 @@ fn a_sync_group_and_device_keys_survive_encoding_and_decoding() {
     let doc = grouped_doc();
 
     assert_eq!(decode_vault(&encode_vault(&doc)).unwrap(), doc);
+}
+
+#[test]
+fn event_parents_and_the_group_anchor_survive_and_hide_inside_the_kind() {
+    let mut doc = grouped_doc();
+    if let Some(group) = doc.group.as_mut() {
+        group.anchor = Some([0x33; 32]);
+        group.needs_repair = true;
+        group.events[1].parents = vec![[0x44; 32], [0x45; 32]];
+    }
+
+    let decoded = decode_vault(&encode_vault(&doc)).unwrap();
+
+    assert_eq!(decoded, doc);
+    // An older reader sees the parents as an unknown field of the kind, so it keeps the kind as received.
+    let group = doc.group.as_ref().unwrap();
+    let Value::Map(event) = super::group::event_to_value(&group.events[1]) else {
+        panic!("an event is a map");
+    };
+    let kind = &event
+        .iter()
+        .find(|(k, _)| *k == Value::Integer(1.into()))
+        .unwrap()
+        .1;
+    let Value::Map(kind) = kind else {
+        panic!("a kind is a map");
+    };
+    assert!(kind.iter().any(|(k, _)| *k == Value::Integer(9.into())));
 }
 
 #[test]
@@ -629,5 +660,63 @@ fn rejects_an_unknown_encoding() {
     assert_eq!(
         decode_vault(&to_bytes(&value)),
         Err(DecodeError::Invalid("key.spec"))
+    );
+}
+
+#[test]
+fn refuses_a_map_with_too_many_fields_but_keeps_unknown_ones_below_the_bound() {
+    let base = to_value(&sample_doc());
+    let known = map_mut(&mut base.clone()).len();
+    let with_unknown = |count: usize| {
+        let mut value = base.clone();
+        let fields = map_mut(&mut value);
+        for key in 0..count {
+            fields.push((
+                Value::Integer((1_000 + u64::try_from(key).unwrap()).into()),
+                Value::Bool(true),
+            ));
+        }
+        value
+    };
+
+    let at_bound = with_unknown(super::MAX_MAP_FIELDS - known);
+    assert_eq!(
+        decode_vault(&to_bytes(&at_bound)).unwrap().extra.len(),
+        super::MAX_MAP_FIELDS - known
+    );
+    let over = with_unknown(super::MAX_MAP_FIELDS - known + 1);
+    assert_eq!(
+        decode_vault(&to_bytes(&over)),
+        Err(DecodeError::Invalid("vault"))
+    );
+}
+
+#[test]
+fn items_left_when_decoding_stops_are_wiped() {
+    let mut items = vec![
+        Value::Bool(false),
+        Value::Bytes(vec![0xAA; 20]),
+        Value::Text("JBSWY3DPEHPK3PXP".to_owned()),
+    ];
+
+    let result = super::decode_items(&mut items, |_| Err::<(), _>(DecodeError::Invalid("test")));
+
+    assert_eq!(result, Err(DecodeError::Invalid("test")));
+    assert!(items.iter().all(|item| match item {
+        Value::Bytes(bytes) => bytes.iter().all(|b| *b == 0),
+        Value::Text(text) => text.is_empty(),
+        _ => true,
+    }));
+}
+
+#[test]
+fn a_secret_of_the_wrong_length_is_refused() {
+    let mut value = to_value(&sample_doc());
+    // The vault id must be 16 bytes.
+    *at(&mut value, 1) = Value::Bytes(vec![0xAA; 17]);
+
+    assert_eq!(
+        decode_vault(&to_bytes(&value)),
+        Err(DecodeError::Invalid("vault.id"))
     );
 }

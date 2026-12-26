@@ -217,6 +217,9 @@ describe("codes on the management page", () => {
     now += 2000;
 
     await waitFor(() => expect(entries.mock.calls.length).toBeGreaterThan(before), { timeout: 2000 });
+    // The page refetched by itself: the session's idle timer must not see it as the person's action.
+    expect(entries.mock.calls[0]).toEqual(["", false]);
+    expect(entries.mock.calls.at(-1)).toEqual(["", true]);
   });
 });
 

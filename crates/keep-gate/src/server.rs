@@ -17,7 +17,7 @@ use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-use crate::api::{Backend, EntryEdit, GateError, Language, ShortcutChange};
+use crate::api::{Backend, EntryEdit, GateError, Language, ShortcutChange, Stopped};
 use crate::session::{SessionError, Sessions};
 
 /// Request bodies larger than this are refused.
@@ -36,6 +36,8 @@ struct Shared {
     backend: Arc<dyn Backend>,
     clock: Clock,
     state: Mutex<GateState>,
+    /// Tells the listener to shut down.
+    stop: watch::Sender<bool>,
 }
 
 #[derive(Default)]
@@ -52,12 +54,18 @@ impl Shared {
     fn now(&self) -> u64 {
         (self.clock)()
     }
+
+    /// Ends the session and stops the server.
+    fn halt(&self, state: &mut GateState) {
+        state.sessions.end();
+        state.stopped = true;
+        let _ = self.stop.send(true);
+    }
 }
 
 /// A running page server. It stops by itself once no session is open and no link is waiting.
 pub struct RunningGate {
     shared: Arc<Shared>,
-    stop: watch::Sender<bool>,
 }
 
 impl RunningGate {
@@ -69,13 +77,14 @@ impl RunningGate {
     pub async fn start(backend: Arc<dyn Backend>, clock: Clock) -> std::io::Result<Self> {
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
         let port = listener.local_addr()?.port();
+        let (stop, mut stopped) = watch::channel(false);
         let shared = Arc::new(Shared {
             port,
             backend,
             clock,
             state: Mutex::new(GateState::default()),
+            stop,
         });
-        let (stop, mut stopped) = watch::channel(false);
         let app = router(Arc::clone(&shared));
         tokio::spawn(async move {
             let shutdown = async move {
@@ -88,14 +97,15 @@ impl RunningGate {
                 tracing::warn!(%error, "browser page server stopped");
             }
         });
-        tokio::spawn(stop_when_idle(Arc::clone(&shared), stop.clone()));
+        tokio::spawn(stop_when_idle(Arc::clone(&shared)));
         tracing::info!("browser page server started");
-        Ok(Self { shared, stop })
+        Ok(Self { shared })
     }
 
     /// The port it listens on.
+    #[cfg(test)]
     #[must_use]
-    pub fn port(&self) -> u16 {
+    pub(crate) fn port(&self) -> u16 {
         self.shared.port
     }
 
@@ -121,9 +131,7 @@ impl RunningGate {
     /// Ends the session and stops the server.
     pub fn stop(&self) {
         let mut state = self.shared.state();
-        state.sessions.end();
-        state.stopped = true;
-        let _ = self.stop.send(true);
+        self.shared.halt(&mut state);
     }
 
     /// Whether it has stopped.
@@ -133,16 +141,20 @@ impl RunningGate {
     }
 }
 
-async fn stop_when_idle(shared: Arc<Shared>, stop: watch::Sender<bool>) {
+async fn stop_when_idle(shared: Arc<Shared>) {
     let mut tick = tokio::time::interval(IDLE_CHECK);
     loop {
         tick.tick().await;
         let now = shared.now();
         let mut state = shared.state();
-        if state.stopped || state.sessions.is_idle(now) {
-            state.stopped = true;
-            let _ = stop.send(true);
+        if state.stopped {
+            return; // Stopped by the app, or for a reused link, which said so already.
+        }
+        if state.sessions.is_idle(now) {
+            shared.halt(&mut state);
+            drop(state);
             tracing::info!("browser page server stopped: no session");
+            shared.backend.stopped(Stopped::Idle);
             return;
         }
     }
@@ -258,8 +270,21 @@ async fn open_session(
     axum::Json(body): axum::Json<OpenSession>,
 ) -> Response {
     let now = shared.now();
-    match shared.state().sessions.redeem(&body.link, now) {
+    let mut state = shared.state();
+    if state.stopped {
+        return session_refused(SessionError::NoSession);
+    }
+    match state.sessions.redeem(&body.link, now) {
         Ok(session) => axum::Json(json!({ "session": session.as_str() })).into_response(),
+        Err(SessionError::LinkUsed) => {
+            // The person's browser found its link already used: someone else may hold the session (the link
+            // passes through the browser's command line). End it for everyone and say so in the app.
+            shared.halt(&mut state);
+            drop(state);
+            tracing::warn!("a used browser page link was opened again; the session was ended");
+            shared.backend.stopped(Stopped::LinkReused);
+            session_refused(SessionError::LinkUsed)
+        }
         Err(error) => session_refused(error),
     }
 }
@@ -283,6 +308,10 @@ async fn end_session(State(shared): State<Arc<Shared>>, headers: HeaderMap) -> R
 struct ListQuery {
     #[serde(default)]
     q: String,
+    /// The page fetches the list again by itself (a code ended): not an action by the person, so it does
+    /// not keep an idle session open.
+    #[serde(default)]
+    refresh: bool,
 }
 
 async fn list_entries(
@@ -290,7 +319,7 @@ async fn list_entries(
     headers: HeaderMap,
     Query(query): Query<ListQuery>,
 ) -> Response {
-    if let Err(response) = authorize(&shared, &headers, true) {
+    if let Err(response) = authorize(&shared, &headers, !query.refresh) {
         return response;
     }
     let backend = Arc::clone(&shared.backend);
@@ -458,6 +487,7 @@ pub(crate) fn test_router(
         backend,
         clock,
         state: Mutex::new(GateState::default()),
+        stop: watch::channel(false).0,
     });
     (router(Arc::clone(&shared)), TestHandle(shared))
 }

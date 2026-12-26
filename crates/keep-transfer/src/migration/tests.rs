@@ -4,8 +4,8 @@ use keep_passcode::{CodeKind, CodeSpec, Digest, SecretKey};
 use proptest::prelude::*;
 
 use super::{
-    Assumed, BATCH_BUDGET_BYTES, ExportItem, Incompatible, MigrationFault, Unsupported,
-    decode_migration_link, encode_migration,
+    BATCH_BUDGET_BYTES, ExportItem, Incompatible, MAX_TRANSFER_LINK_BYTES, MigrationFault,
+    Unsupported, decode_migration_link, encode_migration,
 };
 
 const HELLO: &[u8] = b"Hello!\xDE\xAD\xBE\xEF";
@@ -68,7 +68,6 @@ fn decodes_a_totp_account() {
     assert_eq!(item.issuer, "Example Cloud");
     assert_eq!(item.account, "alex@example.com");
     assert_eq!(item.spec, CodeSpec::default());
-    assert!(item.assumed.is_empty());
 }
 
 #[test]
@@ -86,7 +85,7 @@ fn decodes_hotp_sha256_eight_digits_with_counter() {
 }
 
 #[test]
-fn unspecified_values_fall_back_to_the_defaults_and_say_so() {
+fn unspecified_values_fall_back_to_the_defaults() {
     let one = params(HELLO, "a", "", 0, 0, 0, None);
 
     let item = &decode_migration_link(&link(&payload(&[one], 1, 0, 1)))
@@ -94,10 +93,6 @@ fn unspecified_values_fall_back_to_the_defaults_and_say_so() {
         .items[0];
 
     assert_eq!(item.spec, CodeSpec::default());
-    assert_eq!(
-        item.assumed,
-        [Assumed::Algorithm, Assumed::Digits, Assumed::Kind]
-    );
 }
 
 #[test]
@@ -353,13 +348,82 @@ fn splits_into_batches_that_fit_the_budget_and_belong_together() {
         assert_eq!(batch.batch_id, id);
         assert_eq!(batch.batch_size as usize, batches.len());
         assert_eq!(batch.batch_index as usize, index);
-        assert!(
-            batch.encoded_len <= BATCH_BUDGET_BYTES,
-            "{}",
-            batch.encoded_len
-        );
+    }
+    for link in &export.links {
+        let len = payload_len(link);
+        assert!(len <= BATCH_BUDGET_BYTES, "{len}");
     }
     assert_eq!(batches.iter().map(|b| b.items.len()).sum::<usize>(), 40);
+}
+
+/// A length-delimited protobuf field of any length.
+fn long_field(tag: u8, bytes: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    let mut len = bytes.len();
+    while len >= 0x80 {
+        out.push(u8::try_from(len & 0x7f).unwrap() | 0x80);
+        len >>= 7;
+    }
+    out.push(u8::try_from(len).unwrap());
+    out.extend_from_slice(bytes);
+    out
+}
+
+/// The size of a transfer code's payload: its `data` parameter, percent-decoded and then Base64-decoded.
+fn payload_len(link: &str) -> usize {
+    let data = link.split_once("data=").unwrap().1;
+    let encoded = percent_encoding::percent_decode_str(data)
+        .decode_utf8()
+        .unwrap();
+    STANDARD.decode(encoded.as_bytes()).unwrap().len()
+}
+
+#[test]
+fn a_secret_longer_than_allowed_skips_only_that_account() {
+    let mut long = long_field(0x0a, &[7; keep_passcode::MAX_SECRET_BYTES + 1]);
+    long.extend(ld(0x12, b"long"));
+    long.extend([0x20, 1, 0x28, 1, 0x30, 2]);
+    let mut bytes = long_field(0x0a, &long);
+    bytes.extend(payload(
+        &[params(HELLO, "good", "", 1, 1, 2, None)],
+        1,
+        0,
+        1,
+    ));
+
+    let batch = decode_migration_link(&link(&bytes)).unwrap();
+
+    assert_eq!(batch.items.len(), 1);
+    assert_eq!(batch.items[0].account, "good");
+    assert_eq!(batch.unreadable[0].index, 0);
+    assert_eq!(batch.unreadable[0].reason, Unsupported::Malformed);
+}
+
+#[test]
+fn a_text_longer_than_any_transfer_code_is_refused() {
+    let text = format!(
+        "otpauth-migration://offline?data={}",
+        "A".repeat(MAX_TRANSFER_LINK_BYTES)
+    );
+
+    assert_eq!(
+        decode_migration_link(&text).err(),
+        Some(MigrationFault::BadPayload)
+    );
+}
+
+#[test]
+fn spaces_and_padding_in_a_scanned_code_are_tolerated() {
+    let one = params(HELLO, "alex", "Demo", 1, 1, 2, None);
+    let data = STANDARD.encode(payload(&[one], 1, 0, 1));
+    let scanned = format!(
+        "otpauth-migration://offline?data={}",
+        data.replace('+', " ")
+    );
+
+    let batch = decode_migration_link(&scanned).unwrap();
+
+    assert_eq!(batch.items[0].account, "alex");
 }
 
 #[test]

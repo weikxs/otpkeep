@@ -90,7 +90,8 @@ lan-smoke: $(TEST_TMP)
 
 # Fuzz every parser of outside data (needs nightly Rust and cargo-fuzz). FUZZ_SECONDS per target.
 FUZZ_SECONDS ?= 60
-FUZZ_TARGETS := keyuri base32 migration vault_doc sealed goldenpassport qr_image find
+FUZZ_TARGETS := keyuri base32 migration vault_doc sealed goldenpassport qr_image find source import_preview \
+                backup sync_wire lan_discovery
 fuzz:
 	cd fuzz && for target in $(FUZZ_TARGETS); do \
 		cargo +nightly fuzz run $$target -- -max_total_time=$(FUZZ_SECONDS) -rss_limit_mb=2048 || exit 1; \

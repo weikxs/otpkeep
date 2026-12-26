@@ -349,6 +349,8 @@ async fn an_unused_window_expires() {
     ));
 }
 
+mod idle;
+
 mod pair;
 
 mod transport;

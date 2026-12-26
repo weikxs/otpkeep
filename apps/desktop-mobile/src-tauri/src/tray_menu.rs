@@ -48,6 +48,8 @@ pub enum Action {
     Search,
     Open,
     Manage,
+    /// Stops the browser page's server, ending its session; the app keeps running.
+    CloseGate,
     Sync,
     Settings,
     Unlock,
@@ -77,6 +79,7 @@ impl Action {
             "search" => Self::Search,
             "open" => Self::Open,
             "manage" => Self::Manage,
+            "close-gate" => Self::CloseGate,
             "sync" => Self::Sync,
             "settings" => Self::Settings,
             "unlock" => Self::Unlock,
@@ -145,6 +148,22 @@ fn ready(view: &MenuView, search_shortcut: Option<&str>, words: &Words) -> Vec<L
         item("quit", words.quit),
     ]);
     lines
+}
+
+/// `menu` with an item that closes the browser page, for while its server runs: after "Manage in the browser"
+/// when the menu has it, otherwise before the last group (Quit).
+#[must_use]
+pub fn with_gate_open(mut menu: Vec<Line>, chinese: bool) -> Vec<Line> {
+    let words = if chinese { &ZH } else { &EN };
+    let is_manage = |line: &Line| matches!(line, Line::Item(item) if item.id == "manage");
+    let at = menu
+        .iter()
+        .position(is_manage)
+        .map(|manage| manage + 1)
+        .or_else(|| menu.iter().rposition(|line| *line == Line::Separator))
+        .unwrap_or(menu.len());
+    menu.insert(at, item("close-gate", words.close_gate));
+    menu
 }
 
 /// The accounts of `listed` in section `section`.

@@ -40,7 +40,7 @@ fn with_one(dir: &std::path::Path) -> (Core, String) {
 
 fn form(secret: &str, kind: &str, digits: u8) -> KeyForm {
     KeyForm {
-        secret: secret.to_owned(),
+        secret: secret.to_owned().into(),
         kind: kind.to_owned(),
         algorithm: "SHA1".to_owned(),
         digits,
@@ -161,5 +161,37 @@ fn renames_the_service_and_account() {
     assert_eq!(
         app.rename(&id, Some("x".repeat(300)), None),
         Err(CoreError::Invalid("ISSUER_TOO_LONG"))
+    );
+}
+
+#[test]
+fn a_typed_secret_is_never_shown_by_debug() {
+    let shown = format!("{:?}", form("JBSWY3DPEHPK3PXP", "totp", 6));
+
+    assert!(!shown.contains("JBSWY3DPEHPK3PXP"), "{shown}");
+    assert!(shown.contains("totp"));
+}
+
+#[test]
+fn a_typed_secret_is_read_from_the_window() {
+    let form: KeyForm = serde_json::from_str(
+        r#"{"secret":"JBSWY3DPEHPK3PXP","kind":"totp","algorithm":"SHA1","digits":6,"periodS":30}"#,
+    )
+    .unwrap();
+    assert_eq!(form.secret.as_str(), "JBSWY3DPEHPK3PXP");
+
+    let kept: KeyForm =
+        serde_json::from_str(r#"{"kind":"totp","algorithm":"SHA1","digits":6,"periodS":30}"#)
+            .unwrap();
+    assert!(kept.secret.is_empty(), "no secret keeps the current one");
+}
+
+#[test]
+fn a_typed_secret_longer_than_allowed_is_named_as_too_long() {
+    let typed = keep_passcode::base32::encode(&[7; keep_passcode::MAX_SECRET_BYTES + 1]);
+
+    assert_eq!(
+        super::read_typed_secret(&typed).err(),
+        Some(CoreError::Invalid("SECRET_TOO_LONG"))
     );
 }

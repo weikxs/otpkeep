@@ -7,6 +7,10 @@ use super::{
 };
 use crate::identity::DeviceIdentity;
 
+// The tests in this file cover the old, timestamp-ordered format that groups made by earlier versions still
+// hold until they move; the causal format is covered in `causal`.
+mod causal;
+
 const GROUP: [u8; 16] = [0x42; 16];
 
 fn device(n: u8) -> DeviceIdentity {
@@ -69,13 +73,15 @@ fn group(events: Vec<MemberEvent>) -> SyncGroup {
         tag_key: [9; 32],
         events,
         presence: BTreeMap::new(),
+        anchor: None,
+        needs_repair: false,
         extra: BTreeMap::new(),
     }
 }
 
 /// Members after receiving `events` from another device, which drops invalid ones.
 fn members(events: &[MemberEvent]) -> Vec<DeviceId> {
-    membership(&group(merge_events(&GROUP, &[], events)))
+    membership(&group(merge_events(&GROUP, None, &[], events)))
         .members
         .keys()
         .copied()
@@ -241,7 +247,13 @@ fn kinds_from_newer_versions_are_kept_but_ignored() {
     assert!(verify_event(&GROUP, &other));
     assert_eq!(members(&[join(&a, &a, 1), other.clone()]), ids(&[&a]));
     assert!(
-        merge_events(&GROUP, &[join(&a, &a, 1)], std::slice::from_ref(&other)).contains(&other)
+        merge_events(
+            &GROUP,
+            None,
+            &[join(&a, &a, 1)],
+            std::slice::from_ref(&other)
+        )
+        .contains(&other)
     );
 }
 
@@ -255,12 +267,12 @@ fn merging_events_is_a_set_union_without_invalid_events() {
     let mut with_forged = theirs.clone();
     with_forged.push(forged);
 
-    let merged = merge_events(&GROUP, &ours, &with_forged);
+    let merged = merge_events(&GROUP, None, &ours, &with_forged);
 
     assert_eq!(merged.len(), 3);
-    assert_eq!(merged, merge_events(&GROUP, &theirs, &ours));
-    assert_eq!(merged, merge_events(&GROUP, &merged, &merged));
-    assert_eq!(merged, merge_events(&GROUP, &[], &merged));
+    assert_eq!(merged, merge_events(&GROUP, None, &theirs, &ours));
+    assert_eq!(merged, merge_events(&GROUP, None, &merged, &merged));
+    assert_eq!(merged, merge_events(&GROUP, None, &[], &merged));
 }
 
 #[test]
@@ -327,7 +339,7 @@ fn every_device_that_ever_joined_must_hold_a_tombstone_before_it_is_cleared() {
         remove(&a, &never, 5),
     ]));
 
-    // A removed device may hold the one event that undoes its removal, so nobody can know it is out for good.
+    // A removed device may still hold the deleted entry.
     assert_eq!(
         result
             .required_for_cleanup()

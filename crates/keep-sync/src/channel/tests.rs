@@ -68,6 +68,21 @@ async fn messages_of_any_size_up_to_the_limit_arrive_intact() {
 }
 
 #[tokio::test]
+async fn a_message_spread_over_many_frames_is_received_into_one_buffer_of_its_size() {
+    let ((mut opener, _), (mut joiner, _)) = connected(Purpose::Sync).await;
+    // Several frames, and a length no growth step would land on: a growing buffer would leave copies of the
+    // plaintext behind each time it moved.
+    let message = vec![0x5a; 200_003];
+
+    let (sent, received) = tokio::join!(joiner.send(&message), opener.recv());
+    sent.unwrap();
+    let received = received.unwrap();
+
+    assert_eq!(*received, message);
+    assert_eq!(received.capacity(), message.len());
+}
+
+#[tokio::test]
 async fn a_connection_for_another_window_fails_the_handshake() {
     let (a, b) = duplex(1 << 16);
     let (opener, joiner) = (identity(1), identity(2));
@@ -312,4 +327,68 @@ async fn a_silent_peer_times_out_when_an_idle_limit_is_set() {
     opener.set_idle_timeout(Some(std::time::Duration::from_millis(50)));
 
     assert!(matches!(opener.recv().await, Err(ChannelError::TimedOut)));
+}
+
+#[tokio::test]
+async fn a_deadline_ends_the_channel_however_steady_the_traffic() {
+    use std::time::Duration;
+    let ((mut opener, _), (mut joiner, _)) = connected(Purpose::Sync).await;
+    let started = tokio::time::Instant::now();
+    opener.set_idle_timeout(Some(Duration::from_secs(5)));
+    opener.set_deadline(Some(started + Duration::from_millis(300)));
+    let chatter = tokio::spawn(async move {
+        loop {
+            if joiner.send(b"still here").await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+
+    let stopped = loop {
+        if let Err(error) = opener.recv().await {
+            break error;
+        }
+    };
+
+    assert!(matches!(stopped, ChannelError::TimedOut), "{stopped:?}");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(matches!(
+        opener.send(b"too late").await,
+        Err(ChannelError::TimedOut)
+    ));
+    chatter.abort();
+}
+
+#[test]
+fn names_that_could_hide_or_reorder_text_next_to_them_are_refused() {
+    use super::hello::is_valid_lan_name;
+    for good in [
+        "Study Mac",
+        "书房电脑",
+        "Phone \u{2764}\u{FE0F}",
+        "\u{645}\u{643}\u{62A}\u{628}",
+    ] {
+        assert!(is_valid_lan_name(good), "{good}");
+    }
+    for bad in [
+        "",
+        " Mac",
+        "Mac\n",
+        "Mac\u{202E}1234",
+        "Mac\u{2067}x\u{2069}",
+        "\u{200F}Mac",
+        "Ma\u{200B}c",
+        "a\u{200D}b",
+        "\u{FEFF}Mac",
+        "Mac\u{2028}x",
+        "Mac\u{00AD}",
+        "x\u{E0041}",
+        "x\u{3164}",
+    ] {
+        assert!(!is_valid_lan_name(bad), "{bad:?}");
+    }
+    let mut spoofed = hello(&identity(1), "Phone");
+    spoofed.lan_name = "Phone\u{202E}".to_owned();
+    assert!(Hello::decode(&spoofed.encode()).is_err());
 }

@@ -12,7 +12,7 @@ const zh = {
   problems: panelStrings("zh").problems,
   retry: panelStrings("zh").retry,
   restorePrevious: "恢复上一个版本",
-  restoreConfirm: "将放回上一次保存前的数据，之后的最后一次改动会丢失。损坏的文件会保留在数据目录中。",
+  restoreConfirm: "将放回上一次保存前的数据，之后的最后一次改动会丢失。损坏的文件会在数据目录中保留 30 天，之后自动删除。",
   search: "搜索名称、账号、备注或标签",
   add: "添加",
   manage: "在浏览器中管理",
@@ -299,6 +299,9 @@ const zh = {
     ISSUER_TOO_LONG: "服务商名称太长",
     ACCOUNT_TOO_LONG: "账号名称太长",
     CHOICE_MISMATCH: "选择与预览不符，请重新读取",
+    TEXT_TOO_LONG: "粘贴的内容太长或账号太多，请分几次导入",
+    SOURCE_TOO_LARGE: "文件太大或账号太多，无法一次导入，请拆分成几个文件",
+    SECRET_TOO_LONG: "密钥太长，最多 256 字节",
   } as Record<string, string>,
   secretInvalid: (position: string, found: string) =>
     `密钥第 ${position} 个字符“${found}”不合法。密钥只含字母 A–Z 和数字 2–7${"01890".includes(found) ? "；数字 0、1、8、9 常是字母 O、I、B、G 看错了" : ""}`,
@@ -316,7 +319,7 @@ const en: MainStrings = {
   retry: panelStrings("en").retry,
   restorePrevious: "Restore the previous version",
   restoreConfirm:
-    "This puts back the data as it was before the last save; the last change is lost. The damaged file is kept in the data folder.",
+    "This puts back the data as it was before the last save; the last change is lost. The damaged file is kept in the data folder for 30 days, then removed.",
   reasons: {
     NOT_A_LINK: "not an otpauth:// link",
     WRONG_SCHEME: "not a two-factor link",
@@ -377,6 +380,9 @@ const en: MainStrings = {
     ISSUER_TOO_LONG: "The service name is too long",
     ACCOUNT_TOO_LONG: "The account name is too long",
     CHOICE_MISMATCH: "The selection does not match the preview; read it again",
+    TEXT_TOO_LONG: "The pasted text is too long or has too many accounts; import it in smaller parts",
+    SOURCE_TOO_LARGE: "This file is too large or has too many accounts to import at once; split it into smaller files",
+    SECRET_TOO_LONG: "The secret is too long; at most 256 bytes",
   },
   search: "Search names, accounts, notes or tags",
   add: "Add",

@@ -126,21 +126,16 @@ impl Syncer {
                 .filter(char::is_ascii_digit)
                 .collect::<String>(),
         );
-        let me = identity.device_id();
         let this = self.clone();
         let task = tokio::spawn(async move {
             let clock = this.inner.clock.clone();
             let outcome = join_sync(&joiner, &window, code, &start.doc, move || clock()).await;
             let (peer, ended) = match outcome {
                 JoinOutcome::Synced { peer, result } => {
-                    let participants = [me, peer.device];
-                    (
-                        Some(peer),
-                        saved("SYNCED", result.doc, result.overwritten, participants),
-                    )
+                    (Some(peer), saved("SYNCED", result.doc, result.overwritten))
                 }
-                JoinOutcome::Removed { keep } => {
-                    (None, saved("REMOVED", *keep, Vec::new(), [me, me]))
+                JoinOutcome::Removed { keep, code } => {
+                    (None, saved(stop_code(code), *keep, Vec::new()))
                 }
                 JoinOutcome::Busy => (None, Ended::Stop("BUSY")),
                 JoinOutcome::WrongCode => (None, Ended::Stop("CODE_WRONG")),
@@ -150,7 +145,7 @@ impl Syncer {
             };
             this.settle(generation, SessionKind::SyncJoin, peer.as_ref(), ended);
         });
-        self.keep_task(generation, task.abort_handle());
+        self.keep_task(generation, task);
         Ok(())
     }
 
@@ -210,12 +205,18 @@ impl Syncer {
             },
             |a| joining(SessionKind::PairJoin, a),
         );
+        if self.state().view.session.is_some() {
+            return Err(SyncError("SESSION_RUNNING"));
+        }
+        // Replacing drops every entry, those in the trash too: back them all up first, and never start a
+        // pairing that would drop entries that could not be backed up.
+        if replace && !start.doc.entries.is_empty() {
+            self.core().backup_before_pairing().map_err(|_| {
+                tracing::warn!("the entries could not be backed up, so pairing did not start");
+                SyncError("SAVE_FAILED")
+            })?;
+        }
         let generation = self.begin(session)?;
-        let had_entries = start
-            .doc
-            .entries
-            .iter()
-            .any(|e| e.trashed_at.value.is_none());
         let mode = if replace {
             JoinMode::Replace
         } else {
@@ -240,21 +241,9 @@ impl Syncer {
             )
             .await;
             let (peer, ended) = match outcome {
-                JoinPairOutcome::Paired {
-                    peer,
-                    result,
-                    replaced,
-                } => {
-                    if replaced && had_entries && this.core().backup_before_pairing().is_err() {
-                        tracing::warn!(
-                            "the entries could not be backed up before they were replaced"
-                        );
-                    }
-                    let participants = [me, peer.device];
-                    (
-                        Some(peer),
-                        saved("PAIRED", result.doc, result.overwritten, participants),
-                    )
+                // A replace dropped this device's entries; they were backed up before the session began.
+                JoinPairOutcome::Paired { peer, result, .. } => {
+                    (Some(peer), saved("PAIRED", result.doc, result.overwritten))
                 }
                 JoinPairOutcome::Busy => (None, Ended::Stop("BUSY")),
                 JoinPairOutcome::WrongCode => (None, Ended::Stop("CODE_WRONG")),
@@ -265,7 +254,7 @@ impl Syncer {
             };
             this.settle(generation, SessionKind::PairJoin, peer.as_ref(), ended);
         });
-        self.keep_task(generation, task.abort_handle());
+        self.keep_task(generation, task);
         Ok(())
     }
 }
@@ -281,6 +270,7 @@ fn joining(kind: SessionKind, announcement: &Announcement) -> SessionView {
         skipped: Vec::new(),
         peer: Some(PeerView {
             name: announcement.lan_name.clone(),
+            name_verified: false,
             fingerprint: String::new(),
             short_fingerprint: announcement.short_fingerprint.clone(),
             platform: "",

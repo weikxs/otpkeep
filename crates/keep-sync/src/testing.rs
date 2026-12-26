@@ -21,6 +21,8 @@ pub(crate) fn device_doc(n: u8) -> VaultDoc {
             tag_key: [9; 32],
             events: vec![],
             presence: BTreeMap::new(),
+            anchor: None,
+            needs_repair: false,
             extra: Extra::new(),
         }),
         device: None,
@@ -82,40 +84,80 @@ pub(crate) fn identity(n: u8) -> crate::identity::DeviceIdentity {
     crate::identity::DeviceIdentity::from_seeds(&[n; 32], &[n.wrapping_add(100); 32], &GROUP)
 }
 
-/// Events in which device `founder` founds the group and adds `others`.
+/// Events in which device `founder` founds the group (its root) and adds `others`, each after the last.
 pub(crate) fn founded(founder: u8, others: &[u8]) -> Vec<keep_vault::MemberEvent> {
     let author = identity(founder);
-    let join = |n: u8, wall_ms: u64| {
+    let join_kind = |n: u8| {
         let joined = identity(n);
-        crate::membership::sign_event(
+        keep_vault::MemberKind::Join {
+            device: joined.device_id(),
+            dx_public: joined.dx_public(),
+            dx_cert: joined.dx_cert(),
+            platform: keep_vault::Platform::Linux,
+        }
+    };
+    let stamp = |wall_ms: u64| Hlc {
+        wall_ms,
+        logical: 0,
+        device: DeviceTag([founder; 8]),
+    };
+    let mut events = vec![crate::membership::sign_causal(
+        &author,
+        &GROUP,
+        join_kind(founder),
+        stamp(1),
+        &[crate::membership::root_marker(&GROUP)],
+    )];
+    for (n, wall_ms) in others.iter().zip(2..) {
+        let last = crate::membership::event_id(&GROUP, &events[events.len() - 1]);
+        events.push(crate::membership::sign_causal(
             &author,
             &GROUP,
-            keep_vault::MemberKind::Join {
-                device: joined.device_id(),
-                dx_public: joined.dx_public(),
-                dx_cert: joined.dx_cert(),
-                platform: keep_vault::Platform::Linux,
-            },
-            Hlc {
-                wall_ms,
-                logical: 0,
-                device: DeviceTag([founder; 8]),
-            },
-        )
-    };
-    std::iter::once(join(founder, 1))
-        .chain(others.iter().zip(2..).map(|(n, t)| join(*n, t)))
-        .collect()
+            join_kind(*n),
+            stamp(wall_ms),
+            &[last],
+        ));
+    }
+    events
 }
 
-/// Device `n` of a group of devices 1, 2 and 3, holding `events`.
+/// The root of a group's events, if one of them is a root.
+pub(crate) fn anchor_of(events: &[keep_vault::MemberEvent]) -> Option<[u8; 32]> {
+    events
+        .iter()
+        .find(|e| crate::membership::is_root(&GROUP, e))
+        .map(|e| crate::membership::event_id(&GROUP, e))
+}
+
+/// Device `n` of a group of devices 1, 2 and 3, holding `events` (rooted at the first root among them).
 pub(crate) fn member_doc(n: u8, events: &[keep_vault::MemberEvent]) -> VaultDoc {
     let mut doc = device_doc(n);
     doc.device_tag = crate::identity::device_tag(identity(n).device_id());
     if let Some(group) = doc.group.as_mut() {
         group.events = events.to_vec();
+        group.anchor = anchor_of(events);
     }
     doc
+}
+
+/// Device `n`'s next event in `doc`'s group, after everything the group holds.
+pub(crate) fn signed_next(
+    doc: &VaultDoc,
+    n: u8,
+    kind: keep_vault::MemberKind,
+    wall_ms: u64,
+) -> keep_vault::MemberEvent {
+    let group = doc.group.as_ref().unwrap();
+    crate::membership::sign_next(
+        group,
+        &identity(n),
+        kind,
+        Hlc {
+            wall_ms,
+            logical: 0,
+            device: DeviceTag([n; 8]),
+        },
+    )
 }
 
 /// A Noise channel between device 1 (opener) and device 2 (joiner), over an in-memory pipe.
@@ -152,4 +194,49 @@ pub(crate) async fn channel_pair() -> (
         )
     );
     (open.unwrap().0, join.unwrap().0)
+}
+
+/// Old-format events: device 1 founds the group and adds devices 2 and 3; device 2 names itself "Phone".
+pub(crate) fn legacy_events() -> Vec<keep_vault::MemberEvent> {
+    let (a, b) = (identity(1), identity(2));
+    let stamp = |wall_ms: u64| Hlc {
+        wall_ms,
+        logical: 0,
+        device: DeviceTag([1; 8]),
+    };
+    let join = |n: u8, wall_ms: u64| {
+        let joined = identity(n);
+        crate::membership::sign_event(
+            &a,
+            &GROUP,
+            keep_vault::MemberKind::Join {
+                device: joined.device_id(),
+                dx_public: joined.dx_public(),
+                dx_cert: joined.dx_cert(),
+                platform: keep_vault::Platform::Linux,
+            },
+            stamp(wall_ms),
+        )
+    };
+    let rename = crate::membership::sign_event(
+        &b,
+        &GROUP,
+        keep_vault::MemberKind::Rename {
+            device: b.device_id(),
+            lan_name: "Phone".to_owned(),
+        },
+        stamp(4),
+    );
+    vec![join(1, 1), join(2, 2), join(3, 3), rename]
+}
+
+/// Device `n` holding an old-format group with `events`, and its keys.
+pub(crate) fn legacy_doc(n: u8, events: &[keep_vault::MemberEvent]) -> VaultDoc {
+    let mut doc = device_doc(n);
+    doc.device = Some(identity(n).secrets());
+    doc.device_tag = crate::identity::device_tag(identity(n).device_id());
+    if let Some(group) = doc.group.as_mut() {
+        group.events = events.to_vec();
+    }
+    doc
 }
