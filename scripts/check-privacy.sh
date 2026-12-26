@@ -48,7 +48,13 @@ search() {
   for p in "$@"; do
     args+=(-e "$p")
   done
-  git grep --untracked -n -I $flags -E "${args[@]}" -- . ":(exclude)$SELF" ':(exclude)*.lock' ':(exclude)pnpm-lock.yaml' 2>/dev/null || true
+  # git grep exits 1 when nothing matches; anything else (a bad pattern, say) must fail the check, not pass it.
+  local status=0
+  git grep --untracked -n -I $flags -E "${args[@]}" -- . ":(exclude)$SELF" ':(exclude)*.lock' ':(exclude)pnpm-lock.yaml' || status=$?
+  if [ "$status" -gt 1 ]; then
+    echo "check-privacy: git grep failed (status $status)" >&2
+    exit 2
+  fi
 }
 
 real_secrets=$(search "" "$SECRET_PARAM" | grep -Ev "$DEMO_SECRET" || true)
