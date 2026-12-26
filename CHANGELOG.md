@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-26
+
+OTPKeep now runs on Windows, ships exactly five installers that are each installed and started before a release
+is published, and hardens sync, storage, imports, the desktop app and the command line. Sync groups made by
+earlier versions must be paired again.
+
+### Upgrading
+
+- **Sync groups made by earlier versions must be paired again.** Membership now follows which events each
+  device had seen, not timestamps, so a group made by 0.2.1 or earlier stops syncing and asks for a new
+  pairing. Your accounts stay on each device; pair your devices again to sync.
+- **Intel Macs and Linux arm64 are no longer supported**, and the AppImage is gone: on Linux x86_64 install
+  the `.deb`, the `.rpm` or the new Arch package instead.
+
 ### Added
 
 - Windows 10 and 11 (x86_64): the app runs on Windows, keeping its data key in Windows Credential Manager. It
@@ -25,6 +39,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every package is installed and started before a release is published (the `.rpm` on Fedora, the Arch package
   on Arch Linux, the Windows installer silently, then uninstalled), and the release workflow can be run by hand
   as a dry run that publishes nothing.
+- Only one OTPKeep runs per user; starting it again brings the running app forward (a named pipe on Windows).
+- Closing a pairing or sync window stops it at once, and the app closes an open window when it quits. Pairing
+  in replace mode backs up every entry, trashed ones included, before it starts, and does not start if the
+  backup fails.
+- `otpkeep pair join --invite -` reads the invite at the terminal without echo; an invite given on the command
+  line still works but is warned about. Pairing and sync progress, and that warning, go to standard error, so
+  `--json` output stays one line of JSON.
 
 ### Security
 
@@ -43,6 +64,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   copies of links and secrets are left in memory: lower-case copies, decoded transfer codes, plist and JSON
   trees, decoded picture pixels and growing buffers are wiped or avoided (the QR detector's own copy of the
   picture and some decoder buffers are not).
+- Sync membership is causal and fails closed: only events a member made with what it had seen are kept,
+  removals always count, a device that forks its own events is removed, and the pairing joiner checks every
+  event. Prompts show the fingerprint first, so a device name cannot hide or reorder it.
+- Storage: a save that drops entries also rewrites the previous copy, so a deleted secret does not stay in it;
+  pre-pairing backups are sealed as backups, only the newest is kept and it goes after 30 days; the vault opens
+  only from a vault file; Argon2id settings read before authentication are capped; an HOTP counter stops at its
+  maximum instead of repeating a code. Release builds ignore `OTPKEEP_KEYSTORE=memory`.
+- Keys are wiped from memory in more places: the Argon2 work memory, the cipher's copy of the data key and the
+  HMAC state that stands for a TOTP secret, secrets compared while merging, typed secrets in the forms and the
+  command line's new passwords.
+- Desktop: on Linux copied codes are marked as passwords for clipboard managers; browser page links last
+  20 seconds and a reused link ends the session; the scripts' socket refuses other users; each window may call
+  only the commands its page uses.
+- Sync: a flood of connections to a busy window is answered at most eight at a time and a failed accept no
+  longer spins; the pairing joiner bounds silence and the whole session once the check code is agreed.
+- A backup holding a secret longer than OTPKeep keeps is refused as damaged.
+- The command line replaces control characters and bidirectional overrides in what it prints, so an imported
+  name cannot rewrite the terminal, set the clipboard or reorder a confirmation.
+- Supply chain: CI actions are pinned to commit SHAs and keep no credentials after checkout; the UI's
+  dependencies, the fuzz lockfile and the vendored QR decoder are audited; `install.sh` requires TLS 1.2 or
+  newer and allows plain HTTP only on loopback.
 
 ## [0.2.1] - 2026-10-28
 
@@ -152,6 +194,7 @@ The first public release, for macOS and Linux.
 - Installers: a universal macOS disk image; `.deb`, `.rpm` and AppImage for Linux; an install script and a
   Homebrew cask.
 
-[Unreleased]: https://github.com/weikxs/otpkeep/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/weikxs/otpkeep/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/weikxs/otpkeep/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/weikxs/otpkeep/compare/v0.1.0...v0.2.1
 [0.1.0]: https://github.com/weikxs/otpkeep/releases/tag/v0.1.0

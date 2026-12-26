@@ -7,7 +7,7 @@
 # made with `git archive`, beside this file under the same name first, so makepkg uses that one, and sets
 # _version to the release's version.
 
-_version=0.2.1
+_version=0.3.0
 pkgname=otpkeep
 pkgver=${_version//-/}
 pkgrel=1

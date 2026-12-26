@@ -1068,7 +1068,7 @@ dependencies = [
 
 [[package]]
 name = "keep-find"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "keep-vault",
  "pinyin",
@@ -1077,7 +1077,7 @@ dependencies = [
 
 [[package]]
 name = "keep-keyuri"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "keep-passcode",
  "percent-encoding",
@@ -1087,7 +1087,7 @@ dependencies = [
 
 [[package]]
 name = "keep-passcode"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "hmac 0.13.0",
  "sha1",
@@ -1098,7 +1098,7 @@ dependencies = [
 
 [[package]]
 name = "keep-platform"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "apple-native-keyring-store",
  "dbus-secret-service-keyring-store",
@@ -1113,7 +1113,7 @@ dependencies = [
 
 [[package]]
 name = "keep-sync"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "ciborium",
@@ -1137,7 +1137,7 @@ dependencies = [
 
 [[package]]
 name = "keep-transfer"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "base64",
  "getrandom 0.4.3",
@@ -1157,7 +1157,7 @@ dependencies = [
 
 [[package]]
 name = "keep-vault"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "blake3",
