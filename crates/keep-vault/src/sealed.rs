@@ -382,7 +382,8 @@ fn kdf_from_value(value: &mut Value) -> Option<KdfParams> {
 }
 
 fn cipher(key: &DataKey) -> XChaCha20Poly1305 {
-    XChaCha20Poly1305::new(&(*key.expose()).into())
+    // By reference: copying the key into a temporary would leave it on the stack.
+    XChaCha20Poly1305::new(key.expose().into())
 }
 
 const fn kind_code(kind: FileKind) -> u64 {

@@ -9,7 +9,7 @@ publish.workspace = true
 
 
 [dependencies]
-hmac = "0.13"
+hmac = { version = "0.13", features = ["zeroize"] } # wipe the keyed state, which stands for the secret
 sha1 = "0.11"
 sha2 = "0.11"
 thiserror = "2"

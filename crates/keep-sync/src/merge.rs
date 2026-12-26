@@ -156,13 +156,10 @@ fn merge_key(a: &Field<KeyMaterial>, b: &Field<KeyMaterial>) -> Field<KeyMateria
             a.clone()
         };
     }
-    let rank =
-        |k: &Field<KeyMaterial>| (k.value.counter, k.stamp, k.value.secret.expose().to_vec());
-    let value = if rank(b) > rank(a) {
-        &b.value
-    } else {
-        &a.value
-    };
+    // The secret is compared in place: a copy would leave it in memory unwiped.
+    let rank_a = (a.value.counter, a.stamp, a.value.secret.expose());
+    let rank_b = (b.value.counter, b.stamp, b.value.secret.expose());
+    let value = if rank_b > rank_a { &b.value } else { &a.value };
     Field {
         value: value.clone(),
         stamp: a.stamp.max(b.stamp),

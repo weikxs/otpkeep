@@ -91,7 +91,7 @@ pub struct MemberEvent {
 }
 
 /// The devices that sync with each other.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct SyncGroup {
     /// Random, chosen when the group is created.
     pub group_id: [u8; 16],
@@ -117,6 +117,21 @@ pub struct DeviceSecrets {
     pub signing_seed: Zeroizing<[u8; 32]>,
     /// The X25519 static secret.
     pub exchange_secret: Zeroizing<[u8; 32]>,
+}
+
+impl fmt::Debug for SyncGroup {
+    /// Leaves out `tag_key`, which links the group's LAN announcements.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SyncGroup")
+            .field("group_id", &self.group_id)
+            .field("tag_key", &"…")
+            .field("events", &self.events)
+            .field("presence", &self.presence)
+            .field("anchor", &self.anchor)
+            .field("needs_repair", &self.needs_repair)
+            .field("extra", &self.extra)
+            .finish()
+    }
 }
 
 impl fmt::Debug for DeviceSecrets {
