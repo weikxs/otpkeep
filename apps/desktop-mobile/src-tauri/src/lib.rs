@@ -253,6 +253,9 @@ fn start_desktop(
     #[cfg(not(unix))]
     let _ = data_dir;
     hotkeys::register_all(app);
+    // Windows often hides a new notification-area icon, so an app started from the Start menu shows its window.
+    #[cfg(windows)]
+    desktop::show_main(app, None);
     Ok(())
 }
 

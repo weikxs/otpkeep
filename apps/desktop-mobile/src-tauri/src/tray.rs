@@ -62,11 +62,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
         timer: None,
     };
     TrayIconBuilder::with_id(TRAY)
-        .icon_templated(Image::new_owned(
-            icon::tray_pixels(),
-            icon::SIZE,
-            icon::SIZE,
-        ))
+        .icon_templated(tray_image(app))
         .tooltip("OTPKeep")
         .menu(&menu)
         .show_menu_on_left_click(true)
@@ -83,6 +79,19 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     }
     refresh(app);
     Ok(())
+}
+
+/// The icon in the menu bar or notification area. macOS and Linux take the drawn black shield, which macOS tints
+/// for light and dark menu bars; the Windows taskbar is usually dark and does not tint, so Windows shows the app's
+/// own coloured icon instead.
+fn tray_image(app: &AppHandle) -> Image<'static> {
+    #[cfg(windows)]
+    if let Some(icon) = app.default_window_icon() {
+        return icon.clone().to_owned();
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+    Image::new_owned(icon::tray_pixels(), icon::SIZE, icon::SIZE)
 }
 
 /// Draws the menu again soon, on the thread that owns it. Never at once: the caller may hold the vault.
