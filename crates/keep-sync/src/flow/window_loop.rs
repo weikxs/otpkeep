@@ -18,6 +18,9 @@ use crate::transport::{Acceptor, BoxLink, Incoming};
 const TICK: Duration = Duration::from_millis(100);
 /// How long a refused connection may take to hear `BUSY`.
 const BUSY_REPLY: Duration = Duration::from_secs(2);
+/// At most this many connections are being answered `BUSY` or ending at once. A busy window does not count
+/// connections, so without a bound many at once would each hold a socket and a buffer.
+const MAX_LINGERING: usize = 8;
 
 /// What a connection's task reports to the loop.
 pub(crate) enum Progress<O> {
@@ -124,9 +127,13 @@ pub(crate) async fn run_window<O: Send + 'static, A>(
                         current = Some((id, Serving(Some(serve(link, progress))), reports));
                     }
                     Accept::Busy => {
-                        lingering.push(Serving(Some(tokio::spawn(async move {
-                            let _ = timeout(BUSY_REPLY, refuse_busy(link)).await;
-                        }))));
+                        lingering.retain(|task| !task.is_finished());
+                        if lingering.len() < MAX_LINGERING {
+                            lingering.push(Serving(Some(tokio::spawn(async move {
+                                let _ = timeout(BUSY_REPLY, refuse_busy(link)).await;
+                            }))));
+                        }
+                        // Otherwise `link` is dropped here, which closes it without a reply.
                     }
                     Accept::Closed => {
                         return Err(match state.status() {
