@@ -119,15 +119,16 @@ cat <<EOF
 
 - Script (macOS and Linux, fully automatic; on Windows, run the setup file below): \`curl -fsSL https://raw.githubusercontent.com/weikxs/otpkeep/main/install.sh | sh\`
 - Homebrew (macOS): \`brew install --cask weikxs/tap/otpkeep\`, or \`brew upgrade --cask otpkeep\`
-- A package below; check it against \`checksums.txt\`
+- Or download the package for your system (click its name), check it against \`checksums.txt\` and install it:
 
-| File | Platform |
-|---|---|
-| \`otpkeep_${files}_darwin_arm64.dmg\` | macOS 11 or newer, Apple silicon |
-| \`otpkeep_${files}_windows_amd64-setup.exe\` | Windows 10 and 11 (x86_64), installs for the current user |
-| \`otpkeep_${files}_linux_amd64.deb\` | Debian, Ubuntu (x86_64) |
-| \`otpkeep_${files}_linux_amd64.rpm\` | Fedora, RHEL, openSUSE (x86_64) |
-| \`otpkeep_${files}_linux_amd64.pkg.tar.zst\` | Arch Linux (x86_64), install with \`pacman -U\` |
+| Package | For | Install it by hand |
+|---|---|---|
+| [\`otpkeep_${files}_darwin_arm64.dmg\`]($repo/releases/download/$tag/otpkeep_${files}_darwin_arm64.dmg) | **macOS** 11 or newer on Apple silicon (M1 or later) | open it and drag \`OTPKeep\` to \`Applications\` |
+| [\`otpkeep_${files}_windows_amd64-setup.exe\`]($repo/releases/download/$tag/otpkeep_${files}_windows_amd64-setup.exe) | **Windows** 10 and 11 (x86_64), installs for you alone | run it; if SmartScreen warns, **More info** → **Run anyway** |
+| [\`otpkeep_${files}_linux_amd64.deb\`]($repo/releases/download/$tag/otpkeep_${files}_linux_amd64.deb) | **Linux** x86_64: Debian, Ubuntu, Linux Mint and their relatives | \`sudo apt install ./otpkeep_${files}_linux_amd64.deb\` |
+| [\`otpkeep_${files}_linux_amd64.rpm\`]($repo/releases/download/$tag/otpkeep_${files}_linux_amd64.rpm) | **Linux** x86_64: Fedora, RHEL, CentOS Stream, openSUSE | \`sudo dnf install ./otpkeep_${files}_linux_amd64.rpm\` (openSUSE: \`sudo zypper install\`) |
+| [\`otpkeep_${files}_linux_amd64.pkg.tar.zst\`]($repo/releases/download/$tag/otpkeep_${files}_linux_amd64.pkg.tar.zst) | **Linux** x86_64: Arch Linux, Manjaro, EndeavourOS (kept up to date) | \`sudo pacman -U ./otpkeep_${files}_linux_amd64.pkg.tar.zst\` |
+| [\`checksums.txt\`]($repo/releases/download/$tag/checksums.txt) | Every system: the SHA-256 of each package | \`sha256sum --ignore-missing -c checksums.txt\` (macOS: \`shasum -a 256 --ignore-missing -c checksums.txt\`) |
 
 Then open OTPKeep — it appears in the menu bar (macOS), the notification area (Windows) or the system tray
 (Linux) — and add your first account.
