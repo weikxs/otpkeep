@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Windows 10 and 11 (x86_64): the app runs on Windows, keeping its data key in Windows Credential Manager. It
+  opens its main window when started, since Windows often hides a new notification-area icon. The
+  notification-area icon is the coloured app icon, readable on dark and light taskbars. The installer installs
+  for the current user, in English or Simplified Chinese. Pull requests now build and test it on Windows.
+
 ### Security
 
 - Dependencies updated to releases that fix RustSec advisories: `url` 2.5.9 (RUSTSEC-2026-0592), `cookie`
