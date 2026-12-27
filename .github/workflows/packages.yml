@@ -1,8 +1,9 @@
 name: Packages
 
-# Builds the five release packages, checks that each is at most 20 MB, then installs and starts each one on a
-# clean machine or container (and uninstalls the Windows one). It publishes nothing: release.yml calls it
-# before publishing a tag, and full.yml calls it by hand before a release.
+# Builds the five release packages, checks that each is at most 20 MB, then (with verify) installs and starts
+# each one on a clean machine or container (and uninstalls the Windows one). It publishes nothing. full.yml
+# calls it by hand on the commit to tag, with the install checks; release.yml calls it for the tag without
+# them, since Full already ran them on that commit with the same build.
 #   Linux x86_64         .deb and .rpm (tauri build, Ubuntu 22.04)
 #   Arch Linux x86_64    .pkg.tar.zst (packaging/arch/PKGBUILD, makepkg in an archlinux container)
 #   macOS Apple silicon  .dmg (aarch64-apple-darwin)
@@ -18,6 +19,11 @@ on:
         description: The release tag, such as v0.2.1; install.sh downloads from it on a local stand-in server.
         required: true
         type: string
+      verify:
+        description: Install and start each package on a clean machine (Full); the release skips it.
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -162,6 +168,7 @@ jobs:
 
   verify:
     name: install and start (${{ matrix.name }})
+    if: inputs.verify
     needs: [build, arch]
     strategy:
       fail-fast: false
@@ -211,6 +218,7 @@ jobs:
 
   verify-windows:
     name: install and start (Windows installer)
+    if: inputs.verify
     needs: build
     runs-on: windows-latest
     timeout-minutes: 30

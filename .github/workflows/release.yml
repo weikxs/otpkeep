@@ -1,9 +1,10 @@
 name: Release
 
-# A tag vX.Y.Z publishes a release; vX.Y.Z-rc.N publishes a pre-release for testing. Started by hand (Actions >
-# Release > Run workflow) it is a dry run for the version in the repository: every check, the five packages
-# and their install checks, and nothing is published (no GitHub release, no Homebrew cask). Pushing commits or
-# branches never runs it, and ci.yml only runs for pull requests.
+# A tag vX.Y.Z publishes a release; vX.Y.Z-rc.N publishes a pre-release for testing. It builds the five
+# packages (packages.yml, with the size check) and publishes them; the checks and the install checks are not
+# repeated: the tagged commit passed CI, and Full, run on it before the tag, built the same packages and
+# installed and started each. Started by hand (Actions > Release > Run workflow) it is a dry run that builds
+# and installs the packages and publishes nothing. Pushing commits or branches never runs it.
 on:
   push:
     tags: ["v*.*.*"]
@@ -43,30 +44,15 @@ jobs:
             { echo "version=$version"; echo "prerelease=false"; echo "tag=v$version"; } >> "$GITHUB_OUTPUT"
           fi
 
-  check:
-    name: every check and test
-    needs: prepare
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
-        with:
-          tool: cargo-deny,cargo-audit,cargo-llvm-cov
-      - name: make check
-        run: make check
-      - name: Browser tests
-        working-directory: ${{ env.UI_DIR }}
-        run: pnpm e2e
-
-  # The five packages, their size and their install-and-start checks (packages.yml).
+  # The five packages and their size (packages.yml); the install checks only in a dry run.
   packages:
     name: packages
-    needs: [prepare, check]
+    needs: prepare
     uses: ./.github/workflows/packages.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
       tag: ${{ needs.prepare.outputs.tag }}
+      verify: ${{ github.event_name != 'push' }}
 
   release:
     name: publish the GitHub release

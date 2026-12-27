@@ -221,13 +221,15 @@ CI) and review.
   parts. `CHANGELOG.md` stays the complete engineering record.
 - **Release:** move Unreleased entries to a new version section with its date, set the same version in
   `Cargo.toml`, `apps/desktop-mobile/package.json` and `tauri.conf.json`, write the release notes, merge to
-  `main`, then tag `vX.Y.Z` on `main` and push the tag (`vX.Y.Z-rc.N` for a pre-release, with its own notes file).
-  The release workflow stops when the versions differ or the notes are missing or still have TODOs; then it runs
-  every check, builds exactly five packages (the Apple silicon macOS disk image, the Windows NSIS installer, and
-  the Linux x86_64 `.deb`, `.rpm` and Arch Linux package from `packaging/arch/PKGBUILD`), checks each is at most
-  20 MB, installs and starts each on its own machine or container, publishes them with `checksums.txt` and the
-  notes, and updates the Homebrew cask (a pre-release only on the tap's `rc/otpkeep` branch). Run by hand
-  (Actions > Release > Run workflow) it is a dry run that publishes nothing.
+  `main`, run Full on that commit (it builds the five packages and installs and starts each; "Packages only"
+  runs just that, and a failed job is re-run alone), then tag `vX.Y.Z` on it and push the tag (`vX.Y.Z-rc.N` for
+  a pre-release, with its own notes file). The release workflow stops when the versions differ or the notes are
+  missing or still have TODOs; then it builds exactly five packages (the Apple silicon macOS disk image, the
+  Windows NSIS installer, and the Linux x86_64 `.deb`, `.rpm` and Arch Linux package from
+  `packaging/arch/PKGBUILD`), checks each is at most 20 MB, publishes them with `checksums.txt` and the notes, and
+  updates the Homebrew cask (a pre-release only on the tap's `rc/otpkeep` branch). It does not repeat the checks or
+  the install checks: CI and Full ran them on the tagged commit. Run by hand (Actions > Release > Run workflow) it
+  is a dry run that builds and installs the packages and publishes nothing.
 - **After a release,** verify the release page, a download against `checksums.txt`, the install script and
   `brew install --cask weikxs/tap/otpkeep`.
 
