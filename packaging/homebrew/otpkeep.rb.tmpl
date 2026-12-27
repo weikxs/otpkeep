@@ -14,13 +14,13 @@ cask "otpkeep" do
   end
 
   depends_on arch: :arm64
-  depends_on macos: ">= :big_sur"
+  depends_on :macos
 
   app "OTPKeep.app"
 
   # The app is not signed by Apple (and will not be): without this, macOS refuses to open it the first time.
-  postflight do
-    system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{appdir}/OTPKeep.app"]
+  postflight_steps do
+    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/OTPKeep.app"]
   end
 
   # No zap stanza: the accounts in ~/Library/Application Support/OTPKeep are never removed by Homebrew.
