@@ -51,7 +51,7 @@ jobs:
       - if: steps.diff.outputs.code == 'true'
         uses: ./.github/actions/setup
       - if: steps.diff.outputs.code == 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-deny,cargo-audit,cargo-llvm-cov
       - name: Format, dependency policy, advisories, clippy
